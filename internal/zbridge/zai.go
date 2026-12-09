@@ -487,6 +487,11 @@ func sendToZAIStream(prompt string, opts struct {
 	// never skip two accounts for a single error.
 	nextZAIAccount()
 
+	// lastErr keeps the most recent real cause (401 body, upstream error,
+	// capacity rejection) so exhausting the budget reports WHY it gave up
+	// instead of a bare "Max retries exceeded".
+	var lastErr error
+
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		// Issue #41: while the breaker believes the egress IP is blocked by
 		// the Aliyun WAF, do not spend a captcha (each costs a harvested
@@ -621,15 +626,34 @@ func sendToZAIStream(prompt string, opts struct {
 		}
 
 		if resp.StatusCode == 401 {
+			// 401 means the account token is dead (revoked, or rotated by a
+			// web re-login), not that the request was malformed. Keep the
+			// body so the app can say WHY, and do not spend the whole retry
+			// budget on the same token: roll to the next ZAI_TOKENS account
+			// when one exists, otherwise allow one session re-init and give
+			// up with the 401 instead of a bare "Max retries exceeded".
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			cancel()
+			detail := truncateErrorBody(errBody)
+			lastErr = fmt.Errorf("Z.AI error 401: %s", detail)
+			log.Printf("[API] Z.AI rejected the account token (attempt %d/%d): %s", attempt+1, maxAttempts, detail)
 			session.mu.Lock()
 			session.Initialized = false
 			session.mu.Unlock()
-			if err := initializeSession(); err != nil {
-				return err
+			if len(config.ZaiTokens) > 1 {
+				rotateToken()
+				continue
 			}
-			continue
+			if attempt == 0 {
+				// One re-init is legitimate (the session handle can go stale);
+				// a second 401 on the same token means it is dead.
+				if err := initializeSession(); err != nil {
+					return err
+				}
+				continue
+			}
+			return lastErr
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -652,6 +676,7 @@ func sendToZAIStream(prompt string, opts struct {
 			}
 			RecordWAFSuccess() // a real API error proves the IP is not blocked
 			errMsg := fmt.Sprintf("Z.AI error %d: %s", resp.StatusCode, truncateErrorBody(errBody))
+			lastErr = errors.New(errMsg)
 			// Per-account concurrency/rate limit on the HTTP layer (429 or a
 			// non-2xx message about capacity): rotate to the next ZAI_TOKENS
 			// account and retry instead of surfacing immediately.
@@ -682,6 +707,7 @@ func sendToZAIStream(prompt string, opts struct {
 			// an RTM/rate/permission error. Back off, roll to the next
 			// account (if any), and retry. Return the original error if we
 			// still fail after exhausting the budget.
+			lastErr = err
 			backoff := time.Duration(500+attempt*250) * time.Millisecond
 			log.Printf("[API] ZAI retriable error (attempt %d/%d), rotate+backoff %v: %s", attempt+1, maxAttempts, backoff, err.Error())
 			rotateToken()
@@ -689,6 +715,9 @@ func sendToZAIStream(prompt string, opts struct {
 			continue
 		}
 		return err
+	}
+	if lastErr != nil {
+		return fmt.Errorf("Max retries exceeded after %d attempts: %w", maxAttempts, lastErr)
 	}
 	return errors.New("Max retries exceeded")
 }
@@ -854,6 +883,10 @@ func statusFromError(errMsg string) int {
 		// Issue #41: IP-level WAF block — not the client's request shape.
 		// 503 (retry later), not 500.
 		return 503
+	case strings.Contains(errMsg, "MODEL_CONCURRENCY_LIMIT") || strings.Contains(errMsg, "at capacity") || strings.Contains(errMsg, "rate limit"):
+		// Upstream capacity/rate rejection: retrying later can succeed, so
+		// answer 429 rather than 500 so clients back off instead of giving up.
+		return 429
 	case strings.Contains(errMsg, "401"):
 		return 401
 	case strings.Contains(errMsg, "403"):
