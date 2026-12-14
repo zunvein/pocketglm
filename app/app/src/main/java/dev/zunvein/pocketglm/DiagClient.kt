@@ -4,7 +4,7 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 
-/** Owner-key calls to the bridge's /admin/debug/* endpoints over loopback. */
+/** Owner-key calls to the bridge's /admin/debug endpoints over loopback. */
 object DiagClient {
     private const val BASE = "http://127.0.0.1:3001"
 
