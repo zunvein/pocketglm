@@ -25,15 +25,16 @@ func TestDiagRedactsCredentials(t *testing.T) {
 	jwt := fakeJWT(time.Now().Add(time.Hour).Unix())
 	key := "sk-pgl-abcdefgh12345678"
 	blob := strings.Repeat("A", 80)
-	in := "jwt=" + jwt + " key=" + key + " blob=" + blob
+	email := "tester@example.com"
+	in := "jwt=" + jwt + " key=" + key + " blob=" + blob + " email=" + email
 	out := redactDiagText(in)
 
-	for _, secret := range []string{jwt, key, blob} {
+	for _, secret := range []string{jwt, key, blob, email} {
 		if strings.Contains(out, secret) {
 			t.Fatalf("redaction leaked %q in %q", secret, out)
 		}
 	}
-	for _, marker := range []string{"jwt:", "key:", "blob:"} {
+	for _, marker := range []string{"jwt:", "key:", "blob:", "te***@example.com"} {
 		if !strings.Contains(out, marker) {
 			t.Fatalf("redaction did not emit %q in %q", marker, out)
 		}

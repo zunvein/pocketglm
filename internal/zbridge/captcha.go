@@ -421,11 +421,11 @@ func verifyCaptcha(certifyID, dataValue, deviceToken string) (string, error) {
             }
             return base64Encode(fpJSON), nil
         }
-        logError("VerifyCaptchaV3 succeeded but securityToken/certifyId empty for deviceToken=" + deviceToken)
+        logError("VerifyCaptchaV3 succeeded but securityToken/certifyId empty for deviceToken=" + fpToken(deviceToken))
     } else if respJSON.Success {
-        logError("deviceToken failed verification (VerifyResult=false): " + deviceToken)
+        logError("deviceToken failed verification (VerifyResult=false): " + fpToken(deviceToken))
     } else {
-        logError("VerifyCaptchaV3 request unsuccessful for deviceToken=" + deviceToken + " response=" + resp)
+        logError("VerifyCaptchaV3 request unsuccessful for deviceToken=" + fpToken(deviceToken) + " response=" + truncateDiag(redactDiagText(resp), 500))
     }
     return "", nil
 }

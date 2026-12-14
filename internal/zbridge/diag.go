@@ -169,9 +169,10 @@ func diagWriteLocked(line []byte) {
 // ── redaction ────────────────────────────────────────────────────────────
 
 var (
-	diagJWTRe  = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	diagKeyRe  = regexp.MustCompile(`(?:sk-pgl|pgl-friend)-[A-Za-z0-9]{8,}`)
-	diagBlobRe = regexp.MustCompile(`[A-Za-z0-9_+/=-]{64,}`)
+	diagJWTRe   = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	diagKeyRe   = regexp.MustCompile(`(?:sk-pgl|pgl-friend)-[A-Za-z0-9]{8,}`)
+	diagBlobRe  = regexp.MustCompile(`[A-Za-z0-9_+/=-]{64,}`)
+	diagEmailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 )
 
 // fpToken is the only token representation allowed in diagnostics: 8 hex
@@ -191,7 +192,17 @@ func redactDiagText(s string) string {
 	s = diagJWTRe.ReplaceAllStringFunc(s, func(m string) string { return "jwt:" + fpToken(m) })
 	s = diagKeyRe.ReplaceAllStringFunc(s, func(m string) string { return "key:" + fpToken(m) })
 	s = diagBlobRe.ReplaceAllStringFunc(s, func(m string) string { return "blob:" + fpToken(m) })
+	s = diagEmailRe.ReplaceAllStringFunc(s, maskDiagEmail)
 	return s
+}
+
+// maskDiagEmail keeps the shape of an address without storing the account.
+func maskDiagEmail(email string) string {
+	at := strings.IndexByte(email, '@')
+	if at <= 1 {
+		return "***" + email[max(0, at):]
+	}
+	return email[:2] + "***" + email[at:]
 }
 
 func truncateDiag(s string, n int) string {
@@ -319,14 +330,9 @@ func diagStateSnapshot() map[string]interface{} {
 	session.mu.Lock()
 	initialized := session.Initialized
 	feVersion := session.FeVersion
-	userID := session.UserID
 	activeToken := session.Token
 	tokenIndex := session.tokenIndex
 	session.mu.Unlock()
-
-	if len(userID) > 8 {
-		userID = userID[:8] + "…"
-	}
 
 	diagLog.mu.Lock()
 	started := diagLog.started
@@ -375,7 +381,6 @@ func diagStateSnapshot() map[string]interface{} {
 			"accountCount":       len(config.ZaiTokens),
 			"activeAccount":      activeAccount,
 			"activeTokenFp":      fpToken(activeToken),
-			"userID":             userID,
 		},
 		"pool": map[string]interface{}{
 			"tokenCount": globalDBState.tokenCount(),
