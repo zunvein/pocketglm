@@ -76,6 +76,7 @@ class BridgeService : Service() {
 
     private fun startBridge() {
         Prefs.setBridgeWanted(this, true)
+        AppLog.log(this, "bridge", "start requested")
         try {
             promoteToForeground()
         } catch (e: Exception) {
@@ -150,6 +151,7 @@ class BridgeService : Service() {
                     environment()["ZAI_DNS"] = deviceDnsServers()
                     // Clients must present this key; generated on first use.
                     environment()["AUTH_TOKEN"] = FriendKeys.authTokenValue(this@BridgeService)
+                    environment()["POCKETGLM_VERSION"] = BuildConfig.VERSION_NAME
                     FriendKeys.limitsValue(this@BridgeService).takeIf { it.isNotEmpty() }?.let { environment()["FRIEND_RATE_LIMITS"] = it }
                     // Signed-in Z.AI accounts (decrypted only here, in memory).
                     // Without any, the bridge keeps using its guest identity.
@@ -170,10 +172,15 @@ class BridgeService : Service() {
                 }
                 .start()
             appendLog(workDir, "[app] spawned OK from ${bin.parent} (accounts: ${AccountStore.list(this).count { !it.isExpired() }})")
+            AppLog.log(this, "bridge", "spawned", mapOf(
+                "dir" to (bin.parent ?: ""),
+                "accounts" to AccountStore.list(this).count { !it.isExpired() },
+            ))
             main.post { startTicks() }
             true
         } catch (e: Exception) {
             appendLog(workDir, "[app] exec failed: ${e.javaClass.simpleName}: ${e.message}")
+            AppLog.log(this, "bridge", "exec failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
             false
         }
     }
@@ -217,6 +224,7 @@ class BridgeService : Service() {
 
     /** Write the failure into filesDir/bridge/bridge.log so the UI can show it. */
     private fun captureFailure(e: Exception) {
+        AppLog.log(this, "bridge", "start failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
         try {
             val logFile = File(File(filesDir, "bridge"), "bridge.log")
             logFile.appendText("\n[app] ${e.javaClass.simpleName}: ${e.message}\n")
@@ -234,6 +242,7 @@ class BridgeService : Service() {
 
     private fun stopBridge() {
         Prefs.setBridgeWanted(this, false)
+        AppLog.log(this, "bridge", "stop requested")
         shutDown()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

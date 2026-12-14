@@ -77,18 +77,33 @@ object AccountStore {
     fun add(ctx: Context, input: String): AddResult {
         val token = clean(input)
         if (!JWT_SHAPE.matches(token)) {
+            AppLog.log(ctx, "account", "add rejected", mapOf("reason" to "not a JWT"))
             return AddResult.Invalid("That does not look like a Z.AI token (it should start with eyJ and have three parts).")
         }
         val account = parse(token)
             ?: return AddResult.Invalid("The token payload could not be read.")
-        if (account.isGuest) return AddResult.Guest
-        if (account.isExpired()) return AddResult.Invalid("This token has already expired.")
+        if (account.isGuest) {
+            AppLog.log(ctx, "account", "add rejected", mapOf("reason" to "guest token"))
+            return AddResult.Guest
+        }
+        if (account.isExpired()) {
+            AppLog.log(ctx, "account", "add rejected", mapOf("reason" to "expired", "exp" to account.expiresAtSec))
+            return AddResult.Invalid("This token has already expired.")
+        }
         val current = list(ctx)
-        if (current.any { it.id == account.id }) return AddResult.Duplicate
+        if (current.any { it.id == account.id }) {
+            AppLog.log(ctx, "account", "add duplicate", mapOf("hint" to account.hint))
+            return AddResult.Duplicate
+        }
         return try {
             save(ctx, current + account)
+            AppLog.log(ctx, "account", "saved", mapOf(
+                "hint" to account.hint,
+                "exp" to account.expiresAtSec,
+            ))
             AddResult.Added(account)
         } catch (e: Exception) {
+            AppLog.log(ctx, "account", "save failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
             AddResult.StorageError("${e.javaClass.simpleName}: ${e.message}")
         }
     }
@@ -96,7 +111,10 @@ object AccountStore {
     @Synchronized
     fun remove(ctx: Context, id: String) {
         val remaining = list(ctx).filter { it.id != id }
-        try { save(ctx, remaining) } catch (e: Exception) { /* nothing sensitive to leak */ }
+        try {
+            save(ctx, remaining)
+            AppLog.log(ctx, "account", "removed", mapOf("id" to id))
+        } catch (e: Exception) { /* nothing sensitive to leak */ }
     }
 
     /** Comma-joined, unexpired tokens in the form the bridge reads (ZAI_TOKENS). */

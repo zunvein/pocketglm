@@ -172,6 +172,7 @@ class Farmer(
                     if (n == 1) "Device session captured (" + body.length + " bytes)"
                     else "Device session captured #" + n + " (" + body.length + " bytes)"
                 )
+                AppLog.log(appCtx, "harvest", "log1 captured", mapOf("n" to n, "bytes" to body.length))
                 if (deviceToken != null) scheduleSettle()
             }
         }
@@ -182,13 +183,17 @@ class Farmer(
                 if (settled || destroyed || deviceToken != null) return@post
                 deviceToken = token
                 log("Genuine device token harvested (" + token.length + " chars)")
+                AppLog.log(appCtx, "harvest", "device token captured", mapOf("chars" to token.length))
                 if (log1Bodies.isNotEmpty()) scheduleSettle() else ui.postDelayed(log1Deadline, LOG1_GRACE_MS)
             }
         }
 
         @android.webkit.JavascriptInterface
         fun onError(msg: String) {
-            ui.post { log("Error: $msg") }
+            ui.post {
+                log("Error: $msg")
+                AppLog.log(appCtx, "harvest", "error", mapOf("error" to msg))
+            }
         }
     }
 
@@ -228,6 +233,7 @@ class Farmer(
         FarmState.lastFinishedAt = System.currentTimeMillis()
         FarmState.running = false
         onDone(ok, summary)
+        AppLog.log(appCtx, "farm", "finished", mapOf("ok" to ok, "summary" to summary))
     }
 
     private fun deliver(log1s: List<String>, token: String, n: Int): Pair<Boolean, String> {
@@ -235,6 +241,15 @@ class Farmer(
             if (log1s.size > 1) log("Sending ${log1s.size} device sessions; the one that seals the token is used")
             when (val r = MintClient.mint(ApiKeyStore.get(appCtx), log1s, token, n)) {
                 is MintClient.Outcome.Ok -> {
+                    AppLog.log(appCtx, "mint", "result", mapOf(
+                        "inserted" to r.inserted,
+                        "pool" to r.poolSize,
+                        "minted" to r.minted,
+                        "genuine" to r.genuine,
+                        "sessions" to r.sessions,
+                        "session" to r.session,
+                        "skewMs" to r.tsSkewMs,
+                    ))
                     return when (r.minted) {
                         "rejected" -> {
                             val why = when (r.genuine) {
@@ -257,22 +272,29 @@ class Farmer(
                 }
                 is MintClient.Outcome.NoAnswer -> {
                     // The bridge may have inserted already; adding the genuine token again could duplicate it.
+                    AppLog.log(appCtx, "mint", "no answer", mapOf("reason" to r.reason))
                     log("Bridge did not answer (${r.reason}). Check the pool count on the main screen.")
                     return false to "bridge did not answer"
                 }
-                is MintClient.Outcome.Unreachable ->
+                is MintClient.Outcome.Unreachable -> {
+                    AppLog.log(appCtx, "mint", "unreachable", mapOf("reason" to r.reason))
                     log("Bridge is not reachable (${r.reason}). Start the bridge first to get a full batch.")
-                is MintClient.Outcome.Rejected ->
+                }
+                is MintClient.Outcome.Rejected -> {
+                    AppLog.log(appCtx, "mint", "rejected", mapOf("code" to r.code, "reason" to r.reason))
                     log("Bridge refused the batch (HTTP ${r.code}: ${r.reason}).")
+                }
             }
         }
         return try {
             TokenStore.insert(appCtx, token)
             val count = TokenStore.count(appCtx)
             log("Single token saved to the pool (pool: $count)")
+            AppLog.log(appCtx, "mint", "single token saved", mapOf("pool" to count))
             true to "+1 token (pool $count)"
         } catch (e: Exception) {
             log("Could not save the token: ${e.javaClass.simpleName}: ${e.message}")
+            AppLog.log(appCtx, "mint", "save failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
             false to "could not save the token"
         }
     }
