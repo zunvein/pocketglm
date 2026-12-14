@@ -768,26 +768,52 @@ func computeFinalPayload() string {
     for attempt := 0; attempt < maxTokenRetries; attempt++ {
         deviceToken, ok := getNextToken()
         if !ok {
+            diagAdd("compute", "error", "no device tokens remaining", map[string]interface{}{
+                "attempt": attempt + 1,
+                "max":     maxTokenRetries,
+            })
             logError(fmt.Sprintf("No device tokens remaining (attempt %d/%d)",
                 attempt+1, maxTokenRetries))
             recordCaptchaFailure()
             return ""
         }
+        fp := fpToken(deviceToken)
         logInfo(fmt.Sprintf("Attempt %d/%d using deviceToken=%s",
-            attempt+1, maxTokenRetries, deviceToken))
+            attempt+1, maxTokenRetries, fp))
 
+        started := time.Now()
         payload, err := tryCompute(deviceToken)
+        ms := time.Since(started).Milliseconds()
         if err != nil {
+            diagAdd("compute", "error", "captcha compute failed", map[string]interface{}{
+                "fp":      fp,
+                "attempt": attempt + 1,
+                "error":   err.Error(),
+                "ms":      ms,
+            })
             logError(fmt.Sprintf("Attempt %d failed for deviceToken=%s: %v",
-                attempt+1, deviceToken, err))
+                attempt+1, fp, err))
             continue
         }
         if payload != "" {
+            diagAdd("compute", "info", "captcha compute ok", map[string]interface{}{
+                "fp":      fp,
+                "attempt": attempt + 1,
+                "ms":      ms,
+            })
             recordCaptchaSuccess()
             return payload
         }
-        logError("deviceToken=" + deviceToken + " produced empty payload, retrying")
+        diagAdd("compute", "warn", "captcha compute empty", map[string]interface{}{
+            "fp":      fp,
+            "attempt": attempt + 1,
+            "ms":      ms,
+        })
+        logError("deviceToken=" + fp + " produced empty payload, retrying")
     }
+    diagAdd("compute", "error", "all token retries exhausted", map[string]interface{}{
+        "max": maxTokenRetries,
+    })
     logError(fmt.Sprintf("All %d token retries exhausted", maxTokenRetries))
     recordCaptchaFailure()
     return ""
