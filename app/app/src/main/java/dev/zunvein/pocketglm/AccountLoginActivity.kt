@@ -35,6 +35,7 @@ class AccountLoginActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         wipe()
 
         status = Ui.text(this, "Sign in below. When the chat page shows your account, tap the button.", 13f, R.color.textDim).apply {

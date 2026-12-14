@@ -21,7 +21,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
-import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.*
 import java.text.SimpleDateFormat
@@ -30,7 +29,7 @@ import java.util.Locale
 
 /**
  * Five tabs over plain views (no Compose, no Material): Home (bridge + token
- * supply), Chat (test box), API (endpoint + key), Accounts, Logs. Colors come
+ * supply), Chat (test box), API (endpoint + key), Accounts, Debug. Colors come
  * from the day/night resources, so dark mode follows the system.
  */
 class MainActivity : AppCompatActivity() {
@@ -82,18 +81,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accountList: LinearLayout
     private lateinit var applyButton: android.widget.Button
 
-    // Logs
-    private lateinit var logText: TextView
-    private lateinit var logsScroll: ScrollView
+    // Debug
+    private lateinit var debugPage: DebugPage
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
 
         chatPage = ChatPage(this, scope) { health }
-        pages = listOf(buildHome(), chatPage.view, buildApi(), buildAccounts(), buildLogs())
+        debugPage = DebugPage(this, scope) { health }
+        pages = listOf(buildHome(), chatPage.view, buildApi(), buildAccounts(), debugPage.view)
         val content = FrameLayout(this).apply { pages.forEach { addView(it) } }
 
-        val names = listOf("Home", "Chat", "API", "Accounts", "Logs")
+        val names = listOf("Home", "Chat", "API", "Accounts", "Debug")
         val icons = listOf(R.drawable.ic_home, R.drawable.ic_chat, R.drawable.ic_code, R.drawable.ic_person, R.drawable.ic_logs)
         val labels = ArrayList<TextView>()
         val iconViews = ArrayList<android.widget.ImageView>()
@@ -158,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (i == 1) chatPage.onShown()
         if (i == 3) renderAccounts()
-        if (i == 4) refreshLogs()
+        if (i == 4) debugPage.onShown()
     }
 
     private fun page(vararg views: View): View {
@@ -877,47 +877,7 @@ class MainActivity : AppCompatActivity() {
         if (requestCode == REQ_LOGIN) renderAccounts()
     }
 
-    // ── Logs ─────────────────────────────────────────────────────────────
-
-    private fun buildLogs(): View {
-        logText = Ui.mono(this).apply {
-            val p = Ui.dp(this@MainActivity, 12)
-            setPadding(p, p, p, p)
-            background = Ui.shape(Ui.color(this@MainActivity, R.color.surfaceAlt), Ui.dp(this@MainActivity, 10).toFloat())
-            textSize = 11f
-        }
-        val share = Ui.button(this, "Share full log", Ui.Kind.PRIMARY).apply {
-            setOnClickListener { shareFullLog() }
-        }
-        val copy = Ui.button(this, "Copy all logs", Ui.Kind.TONAL).apply {
-            setOnClickListener {
-                val full = LogFile.file(this@MainActivity).let { if (it.exists()) it.readText() else "(no bridge.log yet)" }
-                val header = "healthy=${health.healthy} tokens=${health.tokens} ok=${health.computeOk} fail=${health.computeFail} breaker=${health.breaker}\n\n"
-                copyText("pocketglm-logs", Redact.text(this@MainActivity, header + full), "Logs copied, secrets hidden")
-            }
-        }
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = Ui.dp(this@MainActivity, 16)
-            setPadding(p, p, p, p)
-            addView(logText)
-            addView(buttonRow(share, copy), LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(this@MainActivity, 12) })
-        }
-        logsScroll = ScrollView(this).apply { addView(col) }
-        return logsScroll
-    }
-
-    private fun refreshLogs() {
-        val tail = LogFile.tail(this, 12_000)
-        val shown = Redact.text(this, tail).ifEmpty { "(bridge.log is empty or does not exist yet)" }
-        if (logText.text.toString() != shown) {
-            val atEnd = !logsScroll.canScrollVertically(1)
-            logText.text = shown
-            if (atEnd) logsScroll.post { logsScroll.fullScroll(View.FOCUS_DOWN) }
-        }
-    }
-
-    // ── reset + full log ─────────────────────────────────────────────────
+    // ── reset pool ───────────────────────────────────────────────────────
 
     private fun confirmResetPool() {
         AlertDialog.Builder(this)
@@ -949,27 +909,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** The whole bridge.log, secrets hidden, handed to the system share sheet as a file (no line cut). */
-    private fun shareFullLog() {
-        val header = "healthy=${health.healthy} tokens=${health.tokens} ok=${health.computeOk} fail=${health.computeFail} breaker=${health.breaker}\n\n"
-        scope.launch {
-            val uri = withContext(Dispatchers.IO) {
-                val src = LogFile.file(this@MainActivity)
-                val dir = File(cacheDir, "share").apply { mkdirs() }
-                val out = File(dir, "pocketglm-bridge.log.txt")
-                val body = if (src.exists()) src.readText() else "(no bridge.log yet)"
-                out.writeText(Redact.text(this@MainActivity, header + body))
-                FileProvider.getUriForFile(this@MainActivity, LOG_AUTHORITY, out)
-            }
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(send, "Share full log"))
-        }
-    }
-
     // ── polling + auto top-up ────────────────────────────────────────────
 
     private fun startPolling() {
@@ -984,7 +923,7 @@ class MainActivity : AppCompatActivity() {
                 } else TunnelClient.UNKNOWN
                 renderLink()
                 renderHome()
-                if (tab == 4) refreshLogs()
+                if (tab == 4) debugPage.refreshLogOnly()
                 maybeTopUp()
                 delay(2000)
             }

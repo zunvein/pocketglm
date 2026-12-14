@@ -32,6 +32,7 @@ class TokenFarmActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         auto = intent.getBooleanExtra(EXTRA_AUTO, false)
         val pad = Ui.dp(this, 16)
         val gap = Ui.dp(this, 8)

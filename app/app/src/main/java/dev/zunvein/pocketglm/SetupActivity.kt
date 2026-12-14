@@ -16,6 +16,7 @@ class SetupActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         val pad = Ui.dp(this, 16)
 
         fun option(title: String, body: String, button: Button): View = Ui.card(this).apply {
