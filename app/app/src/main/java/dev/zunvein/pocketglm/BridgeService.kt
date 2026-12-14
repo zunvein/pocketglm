@@ -143,7 +143,7 @@ class BridgeService : Service() {
     private fun trySpawn(bin: File, workDir: File, logFile: File): Boolean {
         return try {
             appendLog(workDir, "[app] exec try: ${bin.absolutePath} (exists=${bin.exists()}, exec=${bin.canExecute()}, ${bin.length()} bytes)")
-            bridgeProcess = ProcessBuilder(bin.absolutePath)
+            val proc = ProcessBuilder(bin.absolutePath)
                 .directory(workDir)
                 .redirectErrorStream(true)
                 .redirectOutput(logFile)
@@ -171,12 +171,14 @@ class BridgeService : Service() {
                     }
                 }
                 .start()
+            bridgeProcess = proc
             appendLog(workDir, "[app] spawned OK from ${bin.parent} (accounts: ${AccountStore.list(this).count { !it.isExpired() }})")
             AppLog.log(this, "bridge", "spawned", mapOf(
                 "dir" to (bin.parent ?: ""),
                 "accounts" to AccountStore.list(this).count { !it.isExpired() },
             ))
             main.post { startTicks() }
+            watchProcess(proc, workDir)
             true
         } catch (e: Exception) {
             appendLog(workDir, "[app] exec failed: ${e.javaClass.simpleName}: ${e.message}")
@@ -190,6 +192,27 @@ class BridgeService : Service() {
             File(workDir, "bridge.log").appendText(line + "\n")
         } catch (ignored: Exception) {
         }
+    }
+
+    /**
+     * Watch the bridge process so an immediate exit (wrong ABI, missing
+     * binary, crash) is visible in app-events.jsonl instead of "spawned OK"
+     * followed by silence.
+     */
+    private fun watchProcess(proc: Process, workDir: File) {
+        Thread {
+            val code = try {
+                proc.waitFor()
+            } catch (e: InterruptedException) {
+                return@Thread
+            }
+            if (bridgeProcess !== proc) return@Thread
+            appendLog(workDir, "[app] bridge exited with code $code")
+            AppLog.log(this, "bridge", "exited", mapOf(
+                "code" to code,
+                "wanted" to Prefs.bridgeWanted(this),
+            ))
+        }.start()
     }
 
     /**
