@@ -87,14 +87,19 @@ class DebugPage(
         statusText.text = "Reading the bridge..."
         val key = ApiKeyStore.get(ctx)
         scope.launch {
-            val state = withContext(Dispatchers.IO) { DiagClient.state(key) }
-            val events = withContext(Dispatchers.IO) {
-                DiagClient.events(key, 200, filterKind, filterLevel)
+            try {
+                val state = withContext(Dispatchers.IO) { DiagClient.state(key) }
+                val events = withContext(Dispatchers.IO) {
+                    DiagClient.events(key, 200, filterKind, filterLevel)
+                }
+                renderState(state)
+                renderEvents(events)
+                refreshLogOnly()
+            } catch (e: Exception) {
+                statusText.text = "Debug refresh failed: ${e.javaClass.simpleName}: ${e.message}"
+            } finally {
+                busy = false
             }
-            renderState(state)
-            renderEvents(events)
-            refreshLogOnly()
-            busy = false
         }
     }
 
@@ -426,9 +431,14 @@ class DebugPage(
         doctorText.text = "Running doctor${if (deep) " (deep)" else ""}..."
         val key = ApiKeyStore.get(ctx)
         scope.launch {
-            val r = withContext(Dispatchers.IO) { DiagClient.doctor(key, deep) }
-            renderDoctor(r)
-            busy = false
+            try {
+                val r = withContext(Dispatchers.IO) { DiagClient.doctor(key, deep) }
+                renderDoctor(r)
+            } catch (e: Exception) {
+                doctorText.text = "Doctor failed: ${e.javaClass.simpleName}: ${e.message}"
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -470,27 +480,32 @@ class DebugPage(
         busy = true
         val key = ApiKeyStore.get(ctx)
         scope.launch {
-            val r = withContext(Dispatchers.IO) { DiagClient.export(key) }
-            val bundle = JSONObject()
             try {
-                bundle.put("generatedAt", isoNow())
-                bundle.put("appVersion", BuildConfig.VERSION_NAME)
-                bundle.put("appEvents", AppLog.tail(ctx, 64 * 1024))
-                bundle.put("crash", CrashLog.last(ctx).orEmpty())
-                bundle.put("bridgeLog", LogFile.tail(ctx, 64 * 1024))
-                if (r is DiagClient.Result.Ok && r.code == 200) {
-                    bundle.put("bridgeExport", JSONObject(r.body))
-                } else if (r is DiagClient.Result.Ok) {
-                    bundle.put("bridgeExport", JSONObject().put("httpCode", r.code).put("body", r.body.take(4000)))
-                } else if (r is DiagClient.Result.Error) {
-                    bundle.put("bridgeExport", JSONObject().put("error", r.reason))
+                val r = withContext(Dispatchers.IO) { DiagClient.export(key) }
+                val bundle = JSONObject()
+                try {
+                    bundle.put("generatedAt", isoNow())
+                    bundle.put("appVersion", BuildConfig.VERSION_NAME)
+                    bundle.put("appEvents", AppLog.tail(ctx, 64 * 1024))
+                    bundle.put("crash", CrashLog.last(ctx).orEmpty())
+                    bundle.put("bridgeLog", LogFile.tail(ctx, 64 * 1024))
+                    if (r is DiagClient.Result.Ok && r.code == 200) {
+                        bundle.put("bridgeExport", JSONObject(r.body))
+                    } else if (r is DiagClient.Result.Ok) {
+                        bundle.put("bridgeExport", JSONObject().put("httpCode", r.code).put("body", r.body.take(4000)))
+                    } else if (r is DiagClient.Result.Error) {
+                        bundle.put("bridgeExport", JSONObject().put("error", r.reason))
+                    }
+                } catch (e: Exception) {
+                    bundle.put("exportError", "${e.javaClass.simpleName}: ${e.message}")
                 }
+                val text = Redact.text(ctx, bundle.toString(2))
+                shareFile("pocketglm-diagnostics.json", text)
             } catch (e: Exception) {
-                bundle.put("exportError", "${e.javaClass.simpleName}: ${e.message}")
+                toast("Export failed: ${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                busy = false
             }
-            val text = Redact.text(ctx, bundle.toString(2))
-            shareFile("pocketglm-diagnostics.json", text)
-            busy = false
         }
     }
 
