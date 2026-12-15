@@ -22,7 +22,11 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.Proxy
+import java.net.URL
 import kotlinx.coroutines.*
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var endpointText: TextView
     private lateinit var keyText: TextView
     private lateinit var curlText: TextView
+    private lateinit var mcpText: TextView
+    private lateinit var mcpTestResult: TextView
     private lateinit var testResult: TextView
     private lateinit var showKeyButton: android.widget.Button
     private lateinit var friendBox: LinearLayout
@@ -379,6 +385,8 @@ class MainActivity : AppCompatActivity() {
         endpointText = Ui.mono2(this)
         keyText = Ui.mono2(this)
         curlText = Ui.mono2(this)
+        mcpText = Ui.mono2(this)
+        mcpTestResult = Ui.mono2(this).apply { visibility = View.GONE }
         testResult = Ui.mono2(this).apply { visibility = View.GONE }
 
         showKeyButton = Ui.button(this, "Show", Ui.Kind.TONAL).apply {
@@ -449,6 +457,23 @@ class MainActivity : AppCompatActivity() {
             addView(testResult)
         }
         friendBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val copyMcp = Ui.button(this, "Copy agent config", Ui.Kind.TONAL).apply {
+            setOnClickListener { copyText("pocketglm-mcp", mcpConfig(ApiKeyStore.get(this@MainActivity)), "MCP config copied") }
+        }
+        val testMcpBtn = Ui.button(this, "Test MCP", Ui.Kind.PRIMARY).apply { setOnClickListener { testMcp() } }
+        val mcpCard = Ui.card(this).apply {
+            addView(Ui.text(this@MainActivity, "MCP (AI agent)", 18f, R.color.text, true))
+            addView(Ui.gap(this@MainActivity, 4))
+            addView(Ui.text(this@MainActivity,
+                "POST /mcp on this bridge. An AI agent with the API key can call pocketglm_state, pocketglm_events, pocketglm_doctor and pocketglm_export. Owner key only; friend keys are refused.",
+                13f, R.color.textDim))
+            addView(Ui.gap(this@MainActivity, 8))
+            addView(mcpText)
+            addView(Ui.gap(this@MainActivity, 8))
+            addView(buttonRow(copyMcp, testMcpBtn))
+            addView(Ui.gap(this@MainActivity, 8))
+            addView(mcpTestResult)
+        }
         val friendCard = Ui.card(this).apply {
             addView(Ui.text(this@MainActivity, "Friend keys", 18f, R.color.text, true))
             addView(Ui.gap(this@MainActivity, 4))
@@ -462,7 +487,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { promptNewFriend() }
             })
         }
-        return page(endpoints, linkCard, keyCard, friendCard, example)
+        return page(endpoints, linkCard, keyCard, mcpCard, friendCard, example)
     }
 
     /** First non-loopback IPv4 address of the active network (Wi-Fi LAN IP). */
@@ -482,6 +507,60 @@ class MainActivity : AppCompatActivity() {
             "  -H \"Authorization: Bearer $key\" \\\n" +
             "  -H \"Content-Type: application/json\" \\\n" +
             "  -d '{\"model\":\"glm-5.2\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}'"
+    }
+
+    /** Ready-to-paste MCP server entry for an AI agent. */
+    private fun mcpConfig(key: String): String {
+        val lan = lanIp() ?: "<phone-ip>"
+        val pub = linkStatus.url.trimEnd('/')
+        val url = if (linkStatus.online && pub.isNotEmpty()) "$pub/mcp" else "http://$lan:3001/mcp"
+        return "{\n" +
+            "  \"mcpServers\": {\n" +
+            "    \"pocketglm\": {\n" +
+            "      \"type\": \"http\",\n" +
+            "      \"url\": \"$url\",\n" +
+            "      \"headers\": { \"Authorization\": \"Bearer $key\" }\n" +
+            "    }\n" +
+            "  }\n" +
+            "}"
+    }
+
+    private fun testMcp() {
+        mcpTestResult.visibility = View.VISIBLE
+        mcpTestResult.text = "Testing MCP..."
+        val key = ApiKeyStore.get(this)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { mcpSelfTest(key) }
+            mcpTestResult.text = Redact.text(this@MainActivity, result)
+        }
+    }
+
+    /** Calls tools/list on the local bridge the same way an MCP client would. */
+    private fun mcpSelfTest(key: String): String {
+        return try {
+            val conn = (URL("http://127.0.0.1:3001/mcp").openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3_000
+                readTimeout = 8_000
+                setRequestProperty("Authorization", "Bearer $key")
+                setRequestProperty("Content-Type", "application/json")
+                doOutput = true
+                val bytes = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}".toByteArray(Charsets.UTF_8)
+                setFixedLengthStreamingMode(bytes.size)
+                outputStream.use { it.write(bytes) }
+            }
+            val code = conn.responseCode
+            val body = (if (code >= 400) conn.errorStream else conn.inputStream)?.bufferedReader()?.readText().orEmpty()
+            conn.disconnect()
+            if (code != 200) return "MCP HTTP $code: ${body.take(200)}"
+            val o = JSONObject(body)
+            val tools = o.optJSONObject("result")?.optJSONArray("tools")
+                ?: return "MCP 200 but no tools: ${body.take(200)}"
+            val names = (0 until tools.length()).mapNotNull { tools.optJSONObject(it)?.optString("name") }
+            "MCP OK (${names.size} tools): ${names.joinToString(", ")}"
+        } catch (e: Exception) {
+            "MCP failed: ${e.javaClass.simpleName}: ${e.message}"
+        }
     }
 
     private fun renderFriends() {
@@ -602,6 +681,13 @@ class MainActivity : AppCompatActivity() {
         keyText.text = if (keyShown) key else AccountStore.mask(key)
         showKeyButton.text = if (keyShown) "Hide" else "Show"
         curlText.text = curlText(if (keyShown) key else AccountStore.mask(key))
+        mcpText.text = buildString {
+            append("http://127.0.0.1:3001/mcp\n")
+            append("http://$lan:3001/mcp\n")
+            val pub = linkStatus.url.trimEnd('/')
+            if (linkStatus.online && pub.isNotEmpty()) append("$pub/mcp\n")
+            append("Header: Authorization: Bearer <API key>")
+        }
         renderLink()
     }
 
