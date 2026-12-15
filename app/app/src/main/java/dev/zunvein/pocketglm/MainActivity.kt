@@ -904,6 +904,10 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             addView(buttonRow(signIn, paste))
             addView(Ui.gap(this@MainActivity, 8))
+            addView(Ui.button(this@MainActivity, "Refresh account now", Ui.Kind.TONAL).apply {
+                setOnClickListener { maybeRefreshAccount(manual = true) }
+            })
+            addView(Ui.gap(this@MainActivity, 8))
             addView(applyButton)
         }
         return page(info, list, actions)
@@ -963,6 +967,37 @@ class MainActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_LOGIN) renderAccounts()
+        if (requestCode == REQ_REFRESH) {
+            renderAccounts()
+            if (resultCode == RESULT_OK && (isUp() || isStarting())) restartBridge()
+        }
+    }
+
+    /**
+     * The web refresh must run from chat.z.ai itself (native HTTP gets 409).
+     * Called when the saved account is within 20 min of expiring, and by the
+     * Accounts button. One run at a time.
+     */
+    private var refreshInFlight = false
+    private var lastRefreshAtMs = 0L
+
+    private fun maybeRefreshAccount(manual: Boolean) {
+        if (refreshInFlight) return
+        val acc = try { AccountStore.list(this).lastOrNull() } catch (e: Exception) { null } ?: return
+        val exp = acc.expiresAtSec ?: return
+        val now = System.currentTimeMillis() / 1000
+        val left = exp - now
+        if (!manual && left > 20 * 60) return
+        if (!manual && System.currentTimeMillis() - lastRefreshAtMs < 5 * 60 * 1000L) return
+        refreshInFlight = true
+        lastRefreshAtMs = System.currentTimeMillis()
+        scope.launch {
+            try {
+                startActivityForResult(Intent(this@MainActivity, AccountRefreshActivity::class.java), REQ_REFRESH)
+            } finally {
+                refreshInFlight = false
+            }
+        }
     }
 
     // ── reset pool ───────────────────────────────────────────────────────
@@ -1039,6 +1074,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        maybeRefreshAccount(manual = false)
         if (!Prefs.setupDone(this)) {
             if (AccountStore.list(this).isNotEmpty()) {
                 Prefs.setSetupDone(this, true)
@@ -1069,6 +1105,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val LOW_POOL = 3
         private const val REQ_LOGIN = 1
+        private const val REQ_REFRESH = 2
         const val LOG_AUTHORITY = "dev.zunvein.pocketglm.fileprovider"
     }
 }
