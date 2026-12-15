@@ -132,6 +132,8 @@ object AccountStore {
                 "mode" to saved.mode,
                 "pending" to pendingMode.trim(),
                 "claims" to claimsOf(token),
+                "authVersion" to claimStr(token, "auth_version"),
+                "sessionVersion" to claimStr(token, "session_version"),
                 "hasCookie" to saved.cookie.isNotEmpty(),
                 "cookieFp" to if (saved.cookie.isEmpty()) "" else fp(saved.cookie),
             ))
@@ -274,6 +276,19 @@ object AccountStore {
         val exp = a.expiresAtSec ?: return null
         val iat = a.iatSec ?: return null
         return if (exp > iat) exp - iat else null
+    }
+
+    /** Scalar JWT claim (protocol versions only; never a credential). */
+    private fun claimStr(token: String, name: String): String {
+        val parts = token.split('.')
+        if (parts.size != 3) return ""
+        return try {
+            val json = JSONObject(String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP), Charsets.UTF_8))
+            val v = json.opt(name) ?: return ""
+            if (v == JSONObject.NULL) "" else v.toString()
+        } catch (e: Exception) {
+            ""
+        }
     }
 
     /** Short public fingerprint for diagnostics (never the token). */

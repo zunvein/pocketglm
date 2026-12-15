@@ -76,7 +76,7 @@ object AccountProbe {
                 setRequestProperty("Origin", BASE)
                 setRequestProperty("Referer", BASE + "/")
                 setRequestProperty("Content-Type", "application/json")
-                if (cookie) setRequestProperty("Cookie", "token=" + account.cookie)
+                if (cookie) setRequestProperty("Cookie", account.cookie)
                 if (refresh) {
                     setRequestProperty("X-WebUI-CSRF", "1")
                     doOutput = true

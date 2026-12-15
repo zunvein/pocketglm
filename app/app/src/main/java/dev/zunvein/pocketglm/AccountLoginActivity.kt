@@ -86,7 +86,6 @@ class AccountLoginActivity : Activity() {
     private fun readToken() {
         confirm.isEnabled = false
         webView.evaluateJavascript(READ_SESSION_JS) { raw ->
-            confirm.isEnabled = true
             val session = try {
                 val inner = JSONTokener(raw ?: "").nextValue() as? String ?: ""
                 JSONObject(inner)
@@ -95,36 +94,82 @@ class AccountLoginActivity : Activity() {
             }
             val token = session?.optString("token").orEmpty()
             if (!token.startsWith("eyJ")) {
+                confirm.isEnabled = true
                 toast("No login found yet. Finish signing in first.")
                 return@evaluateJavascript
             }
             val mode = session?.optString("mode").orEmpty()
             val pending = session?.optString("pending").orEmpty()
-            val cookie = parseTokenCookie(
-                CookieManager.getInstance().getCookie("https://chat.z.ai") ?: ""
-            )
-            when (val r = AccountStore.add(applicationContext, token, mode, pending, cookie)) {
-                is AccountStore.AddResult.Added -> { toast("Account saved (${r.account.hint})"); wipeAndClose() }
-                AccountStore.AddResult.Duplicate -> { toast("That account is already saved"); wipeAndClose() }
-                AccountStore.AddResult.Guest ->
-                    toast("This is still a guest session. Sign in first, then tap again.")
-                is AccountStore.AddResult.Invalid -> toast(r.reason)
-                is AccountStore.AddResult.StorageError ->
-                    toast("Could not store the token securely: ${r.reason}")
+            val cookieHeader = CookieManager.getInstance().getCookie("https://chat.z.ai") ?: ""
+            AppLog.log(applicationContext, "account", "login observed", mapOf(
+                "mode" to mode,
+                "pending" to pending,
+                "cookieNames" to cookieNames(cookieHeader),
+                "cookieLen" to cookieHeader.length,
+            ))
+            webRefreshProbe(token, mode, pending, 0)
+        }
+    }
+
+    /**
+     * Runs the web client's own refresh call inside the signed-in WebView, with
+     * its cookies and origin. Native calls got 409 LEGACY_TOKEN_INVALID; this
+     * says whether the browser context gets a different answer.
+     */
+    private fun webRefreshProbe(token: String, mode: String, pending: String, attempt: Int) {
+        if (attempt == 0) {
+            webView.evaluateJavascript(REFRESH_JS) { }
+        }
+        if (attempt > 20) {
+            AppLog.log(applicationContext, "account", "web refresh probe", mapOf("state" to "timeout"))
+            finishLogin(token, mode, pending)
+            return
+        }
+        webView.postDelayed({
+            webView.evaluateJavascript("JSON.stringify(window.__pglRefresh||{})") { raw ->
+                val obj = try {
+                    JSONObject(JSONTokener(raw ?: "").nextValue() as? String ?: "")
+                } catch (e: Exception) {
+                    null
+                }
+                val state = obj?.optString("state").orEmpty()
+                if (state == "done" || state == "error") {
+                    val hasToken = obj?.optBoolean("hasToken", false) ?: false
+                    AppLog.log(applicationContext, "account", "web refresh probe", mapOf(
+                        "state" to state,
+                        "code" to (obj?.optInt("code", 0) ?: 0),
+                        "hasToken" to hasToken,
+                        "expiresIn" to (obj?.optLong("expiresIn", 0) ?: 0L),
+                        "err" to obj?.optString("err").orEmpty().take(200),
+                        "error" to obj?.optString("error").orEmpty().take(200),
+                    ))
+                    val fresh = if (hasToken) obj?.optString("token").orEmpty() else ""
+                    finishLogin(fresh.ifEmpty { token }, mode, pending)
+                } else {
+                    webRefreshProbe(token, mode, pending, attempt + 1)
+                }
             }
+        }, 400)
+    }
+
+    private fun finishLogin(token: String, mode: String, pending: String) {
+        confirm.isEnabled = true
+        val cookieHeader = CookieManager.getInstance().getCookie("https://chat.z.ai") ?: ""
+        when (val r = AccountStore.add(applicationContext, token, mode, pending, cookieHeader)) {
+            is AccountStore.AddResult.Added -> { toast("Account saved (${r.account.hint})"); wipeAndClose() }
+            AccountStore.AddResult.Duplicate -> { toast("That account is already saved"); wipeAndClose() }
+            AccountStore.AddResult.Guest ->
+                toast("This is still a guest session. Sign in first, then tap again.")
+            is AccountStore.AddResult.Invalid -> toast(r.reason)
+            is AccountStore.AddResult.StorageError ->
+                toast("Could not store the token securely: ${r.reason}")
         }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
-    /** The refreshable half of a token_v2 session lives in this cookie. */
-    private fun parseTokenCookie(header: String): String {
-        for (part in header.split(';')) {
-            val p = part.trim()
-            if (p.startsWith("token=")) return p.substring(6).trim()
-        }
-        return ""
-    }
+    private fun cookieNames(header: String): String =
+        header.split(';').map { it.trim().substringBefore('=') }.filter { it.isNotEmpty() }.joinToString(",")
 
     private fun wipe() {
         CookieManager.getInstance().removeAllCookies(null)
@@ -156,6 +201,10 @@ class AccountLoginActivity : Activity() {
             "(function(){try{return JSON.stringify({token:localStorage.getItem('token')||''," +
                 "mode:localStorage.getItem('web_session_mode')||''," +
                 "pending:localStorage.getItem('web_session_pending_mode')||''})}catch(e){return ''}})()"
+
+        // The web client's refresh call, run from the page itself so it carries
+        // the real origin and cookies. Result lands in window.__pglRefresh.
+        private const val REFRESH_JS = """(function(){try{var t=localStorage.getItem('token')||'';window.__pglRefresh={state:'pending'};fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+t},body:'{}'}).then(function(r){return r.text().then(function(b){var o=null;try{o=JSON.parse(b)}catch(e){}var d=o&&o.data;var ok=d&&typeof d.token==='string'&&d.token;window.__pglRefresh={state:'done',code:r.status,hasToken:!!ok,expiresIn:(d&&d.expires_in)||0,token:ok?d.token:'',err:(o&&o.detail&&(o.detail.code||o.detail))||''}})}).catch(function(e){window.__pglRefresh={state:'error',error:String(e)}});return 'started'}catch(e){return 'err:'+e}})()"""
 
         // Chrome on Android, without the "wv" marker that embedded WebViews carry.
         private const val MOBILE_UA =
