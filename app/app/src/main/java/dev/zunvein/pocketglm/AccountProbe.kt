@@ -9,12 +9,15 @@ import java.net.URL
 /**
  * Asks chat.z.ai about the saved account itself, not about the guest identity.
  *
- *  - check:   GET  /api/v1/auths/        -> 200 accepted, 401 rejected
- *  - refresh: POST /api/v1/auths/refresh -> what the web client calls ~120 s
- *              before expires_in runs out (X-WebUI-CSRF: 1, body {})
+ *  - check:          GET  /api/v1/auths/        -> 200 accepted, 401 rejected
+ *  - refresh-cookie: POST /api/v1/auths/refresh with the captured `token`
+ *                    cookie (+ bearer). v0.4.1 without cookies got
+ *                    409 LEGACY_TOKEN_INVALID.
+ *  - refresh-mode:   same plus ?session_mode=token_v2 (the web client appends
+ *                    it for non-legacy modes).
  *
- * A 200 can carry a rotated token. It is saved before this returns; when the
- * save fails the detail says so, because the old token is already gone.
+ * A 200 can rotate the JWT and/or the `token` cookie. Rotated values are
+ * saved before this returns; a guest identity is never saved.
  */
 object AccountProbe {
     private const val BASE = "https://chat.z.ai"
@@ -36,25 +39,44 @@ object AccountProbe {
     }
 
     fun check(ctx: Context, account: AccountStore.Account): Result =
-        call(ctx, account, refresh = false)
+        call(ctx, account, "check", refresh = false, bearer = true, cookie = false, modeQuery = false)
 
-    fun refresh(ctx: Context, account: AccountStore.Account): Result =
-        call(ctx, account, refresh = true)
+    fun refreshCookie(ctx: Context, account: AccountStore.Account): Result =
+        call(ctx, account, "refresh-cookie", refresh = true, bearer = true, cookie = true, modeQuery = false)
 
-    private fun call(ctx: Context, account: AccountStore.Account, refresh: Boolean): Result {
-        val kind = if (refresh) "refresh" else "check"
+    fun refreshMode(ctx: Context, account: AccountStore.Account): Result =
+        call(ctx, account, "refresh-mode", refresh = true, bearer = true, cookie = true, modeQuery = true)
+
+    private fun call(
+        ctx: Context,
+        account: AccountStore.Account,
+        kind: String,
+        refresh: Boolean,
+        bearer: Boolean,
+        cookie: Boolean,
+        modeQuery: Boolean,
+    ): Result {
         val started = System.currentTimeMillis()
+        if (cookie && account.cookie.isEmpty()) {
+            return logged(ctx, account, Result(
+                kind, 0, 0,
+                "no token cookie captured at login - sign in again",
+            ))
+        }
+        val path = if (refresh) "/api/v1/auths/refresh" else "/api/v1/auths/"
+        val query = if (modeQuery) "?session_mode=token_v2" else ""
         val conn = try {
-            (URL(BASE + if (refresh) "/api/v1/auths/refresh" else "/api/v1/auths/")
+            (URL(BASE + path + query)
                 .openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
                 requestMethod = if (refresh) "POST" else "GET"
                 connectTimeout = 5_000
                 readTimeout = 15_000
-                setRequestProperty("Authorization", "Bearer " + account.token)
+                if (bearer) setRequestProperty("Authorization", "Bearer " + account.token)
                 setRequestProperty("User-Agent", UA)
                 setRequestProperty("Origin", BASE)
                 setRequestProperty("Referer", BASE + "/")
                 setRequestProperty("Content-Type", "application/json")
+                if (cookie) setRequestProperty("Cookie", "token=" + account.cookie)
                 if (refresh) {
                     setRequestProperty("X-WebUI-CSRF", "1")
                     doOutput = true
@@ -72,10 +94,12 @@ object AccountProbe {
 
         val code: Int
         val body: String
+        val setCookie: String
         try {
             code = conn.responseCode
             body = (if (code >= 400) conn.errorStream else conn.inputStream)
                 ?.bufferedReader()?.readText().orEmpty().take(4096)
+            setCookie = tokenCookie(conn.headerFields)
         } catch (e: Exception) {
             return logged(ctx, account, Result(
                 kind, 0, System.currentTimeMillis() - started,
@@ -109,18 +133,30 @@ object AccountProbe {
         }
 
         var saved = ""
-        if (guest && fresh.isNotEmpty() && fresh != account.token) {
-            detail += " | guest token ignored, nothing saved"
-        } else if (fresh.isNotEmpty() && fresh != account.token) {
-            val updated = AccountStore.replace(
-                ctx, account.id, fresh, account.mode,
-                if (expiresIn > 0) expiresIn else null,
-            )
-            if (updated != null) {
-                saved = updated.id
-                detail += " | token rotated, saved fp " + updated.id
-            } else {
-                detail += " | TOKEN ROTATED BUT NOT SAVED - sign in again"
+        val tokenRotated = fresh.isNotEmpty() && fresh != account.token
+        val cookieRotated = setCookie.isNotEmpty() && setCookie != account.cookie
+        if (guest && (tokenRotated || cookieRotated)) {
+            detail += " | guest identity ignored, nothing saved"
+        } else {
+            if (tokenRotated) {
+                val updated = AccountStore.replace(
+                    ctx, account.id, fresh, account.mode,
+                    if (expiresIn > 0) expiresIn else null,
+                    if (cookieRotated) setCookie else null,
+                )
+                if (updated != null) {
+                    saved = updated.id
+                    detail += " | token rotated, saved fp " + updated.id
+                } else {
+                    detail += " | TOKEN ROTATED BUT NOT SAVED - sign in again"
+                }
+            }
+            if (cookieRotated && saved.isEmpty()) {
+                if (AccountStore.setCookie(ctx, account.id, setCookie)) {
+                    detail += " | cookie rotated, saved fp " + AccountStore.fp(setCookie)
+                } else {
+                    detail += " | COOKIE ROTATED BUT NOT SAVED - sign in again"
+                }
             }
         }
 
@@ -144,6 +180,19 @@ object AccountProbe {
         return v.toString().trim()
     }
 
+    /** The value of the `token` cookie in a Set-Cookie header, or "". */
+    private fun tokenCookie(fields: Map<String, List<String>>?): String {
+        if (fields == null) return ""
+        for ((k, values) in fields) {
+            if (!k.equals("Set-Cookie", true)) continue
+            for (v in values) {
+                val first = v.substringBefore(';').trim()
+                if (first.startsWith("token=")) return first.substring(6).trim()
+            }
+        }
+        return ""
+    }
+
     private fun describe(json: JSONObject?, body: String): String {
         val d = json?.opt("detail")
         if (d is JSONObject) {
@@ -161,6 +210,7 @@ object AccountProbe {
             "fp" to account.id,
             "mode" to account.mode,
             "exp" to account.expiresAtSec,
+            "hasCookie" to account.cookie.isNotEmpty(),
             "code" to r.code,
             "ms" to r.ms,
             "guest" to r.guest,

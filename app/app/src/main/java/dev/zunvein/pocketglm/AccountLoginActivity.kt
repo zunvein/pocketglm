@@ -100,7 +100,10 @@ class AccountLoginActivity : Activity() {
             }
             val mode = session?.optString("mode").orEmpty()
             val pending = session?.optString("pending").orEmpty()
-            when (val r = AccountStore.add(applicationContext, token, mode, pending)) {
+            val cookie = parseTokenCookie(
+                CookieManager.getInstance().getCookie("https://chat.z.ai") ?: ""
+            )
+            when (val r = AccountStore.add(applicationContext, token, mode, pending, cookie)) {
                 is AccountStore.AddResult.Added -> { toast("Account saved (${r.account.hint})"); wipeAndClose() }
                 AccountStore.AddResult.Duplicate -> { toast("That account is already saved"); wipeAndClose() }
                 AccountStore.AddResult.Guest ->
@@ -113,6 +116,15 @@ class AccountLoginActivity : Activity() {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    /** The refreshable half of a token_v2 session lives in this cookie. */
+    private fun parseTokenCookie(header: String): String {
+        for (part in header.split(';')) {
+            val p = part.trim()
+            if (p.startsWith("token=")) return p.substring(6).trim()
+        }
+        return ""
+    }
 
     private fun wipe() {
         CookieManager.getInstance().removeAllCookies(null)

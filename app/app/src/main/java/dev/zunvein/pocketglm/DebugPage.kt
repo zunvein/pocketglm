@@ -171,8 +171,9 @@ class DebugPage(
         )
         probeCard.addView(probeText)
         probeCard.addView(buttonRow(
-            action("Check account", Ui.Kind.PRIMARY) { probeAccount(false) },
-            action("Try refresh", Ui.Kind.PRIMARY) { probeAccount(true) },
+            action("Check account", Ui.Kind.PRIMARY) { probeAccount(0) },
+            action("Refresh + cookie", Ui.Kind.PRIMARY) { probeAccount(1) },
+            action("Refresh + mode", Ui.Kind.TONAL) { probeAccount(2) },
         ))
 
         val mintCard = card("Last mint")
@@ -380,6 +381,7 @@ class DebugPage(
         for (a in list) {
             sb.append(a.hint).append("  ").append(expiry(a.expiresAtSec))
             if (a.mode.isNotEmpty()) sb.append("  mode=").append(a.mode)
+            if (a.cookie.isNotEmpty()) sb.append("  cookie").append(AccountStore.fp(a.cookie))
             if (a.savedAtSec > 0) sb.append("  saved ").append(stamp(a.savedAtSec))
             sb.append("\n")
         }
@@ -388,7 +390,7 @@ class DebugPage(
 
     // ── account probe ────────────────────────────────────────────────────
 
-    private fun probeAccount(refresh: Boolean) {
+    private fun probeAccount(kind: Int) {
         if (busy) return
         val account = try { AccountStore.list(ctx).lastOrNull() } catch (e: Exception) { null }
         if (account == null) {
@@ -396,12 +398,20 @@ class DebugPage(
             return
         }
         busy = true
-        probeText.text = if (refresh) "POST /api/v1/auths/refresh ..." else "GET /api/v1/auths/ ..."
+        probeText.text = when (kind) {
+            1 -> "POST /api/v1/auths/refresh (cookie) ..."
+            2 -> "POST /api/v1/auths/refresh?session_mode=token_v2 ..."
+            else -> "GET /api/v1/auths/ ..."
+        }
         var rotated = false
         scope.launch {
             try {
                 val r = withContext(Dispatchers.IO) {
-                    if (refresh) AccountProbe.refresh(ctx, account) else AccountProbe.check(ctx, account)
+                    when (kind) {
+                        1 -> AccountProbe.refreshCookie(ctx, account)
+                        2 -> AccountProbe.refreshMode(ctx, account)
+                        else -> AccountProbe.check(ctx, account)
+                    }
                 }
                 rotated = r.newToken.isNotEmpty()
                 probeText.text = Redact.text(ctx, renderProbe(account, r))
@@ -416,7 +426,13 @@ class DebugPage(
 
     private fun renderProbe(a: AccountStore.Account, r: AccountProbe.Result): String {
         val sb = StringBuilder()
-        sb.append(if (r.kind == "refresh") "POST /api/v1/auths/refresh" else "GET /api/v1/auths/")
+        sb.append(
+            when (r.kind) {
+                "refresh-cookie" -> "POST /api/v1/auths/refresh (cookie)"
+                "refresh-mode" -> "POST /api/v1/auths/refresh?session_mode=token_v2"
+                else -> "GET /api/v1/auths/"
+            }
+        )
         sb.append("  HTTP ").append(r.code).append("  ").append(r.ms).append("ms")
         sb.append(if (r.ok) "  OK" else "  FAILED").append("\n")
         sb.append("account ").append(a.hint).append("  fp ").append(a.id).append("\n")

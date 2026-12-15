@@ -32,6 +32,8 @@ object AccountStore {
         val savedAtSec: Long = 0,
         /** JWT iat when present; diagnostics only, never persisted. */
         val iatSec: Long? = null,
+        /** The `token` cookie captured at login; encrypted, never logged. */
+        val cookie: String = "",
     ) {
         val isGuest: Boolean get() = guest
 
@@ -71,9 +73,15 @@ object AccountStore {
             if (blob.isEmpty()) continue
             val token = try { decrypt(blob) } catch (e: Exception) { null } ?: continue
             val acc = parse(token) ?: continue
+            val storedCookie = obj?.optString("ck").orEmpty()
+            val cookie = if (storedCookie.isEmpty()) "" else try { decrypt(storedCookie) } catch (e: Exception) { null } ?: ""
             out.add(
                 if (obj == null) acc
-                else acc.copy(mode = obj.optString("mode"), savedAtSec = obj.optLong("savedAt", 0))
+                else acc.copy(
+                    mode = obj.optString("mode"),
+                    savedAtSec = obj.optLong("savedAt", 0),
+                    cookie = cookie,
+                )
             )
         }
         // Earlier builds could save the anonymous guest token as an account.
@@ -87,7 +95,7 @@ object AccountStore {
     }
 
     @Synchronized
-    fun add(ctx: Context, input: String, mode: String = "", pendingMode: String = ""): AddResult {
+    fun add(ctx: Context, input: String, mode: String = "", pendingMode: String = "", cookie: String = ""): AddResult {
         val token = clean(input)
         if (!JWT_SHAPE.matches(token)) {
             AppLog.log(ctx, "account", "add rejected", mapOf("reason" to "not a JWT"))
@@ -111,6 +119,7 @@ object AccountStore {
         val saved = account.copy(
             savedAtSec = System.currentTimeMillis() / 1000,
             mode = mode.trim(),
+            cookie = cookie.trim(),
         )
         return try {
             save(ctx, current + saved)
@@ -123,6 +132,8 @@ object AccountStore {
                 "mode" to saved.mode,
                 "pending" to pendingMode.trim(),
                 "claims" to claimsOf(token),
+                "hasCookie" to saved.cookie.isNotEmpty(),
+                "cookieFp" to if (saved.cookie.isEmpty()) "" else fp(saved.cookie),
             ))
             AddResult.Added(saved)
         } catch (e: Exception) {
@@ -143,6 +154,7 @@ object AccountStore {
         newToken: String,
         mode: String = "",
         expiresInSec: Long? = null,
+        newCookie: String? = null,
     ): Account? {
         val current = list(ctx)
         val idx = current.indexOfFirst { it.id == oldId }
@@ -154,6 +166,7 @@ object AccountStore {
                 ?: expiresInSec?.let { System.currentTimeMillis() / 1000 + it },
             mode = mode.ifEmpty { old.mode },
             savedAtSec = old.savedAtSec,
+            cookie = newCookie ?: old.cookie,
         )
         return try {
             save(ctx, current.toMutableList().also { it[idx] = updated })
@@ -163,11 +176,31 @@ object AccountStore {
                 "fp" to updated.id,
                 "exp" to updated.expiresAtSec,
                 "mode" to updated.mode,
+                "hasCookie" to updated.cookie.isNotEmpty(),
             ))
             updated
         } catch (e: Exception) {
             AppLog.log(ctx, "account", "rotate save failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
             null
+        }
+    }
+
+    /** Updates only the captured `token` cookie (e.g. after a refresh that rotates it). */
+    @Synchronized
+    fun setCookie(ctx: Context, id: String, newCookie: String): Boolean {
+        val current = list(ctx)
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        return try {
+            save(ctx, current.toMutableList().also { it[idx] = current[idx].copy(cookie = newCookie) })
+            AppLog.log(ctx, "account", "cookie rotated", mapOf(
+                "fp" to id,
+                "cookieFp" to fp(newCookie),
+            ))
+            true
+        } catch (e: Exception) {
+            AppLog.log(ctx, "account", "cookie save failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
+            false
         }
     }
 
@@ -259,6 +292,7 @@ object AccountStore {
                 put("t", encrypt(a.token))
                 if (a.mode.isNotEmpty()) put("mode", a.mode)
                 if (a.savedAtSec > 0) put("savedAt", a.savedAtSec)
+                if (a.cookie.isNotEmpty()) put("ck", encrypt(a.cookie))
             })
         }
         if (!prefs(ctx).edit().putString(LIST, arr.toString()).commit()) {
