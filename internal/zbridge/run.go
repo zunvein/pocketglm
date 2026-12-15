@@ -64,6 +64,8 @@ func NewHandler() http.Handler {
     mux.HandleFunc("/admin/tunnel/status", authMiddleware(tunnelStatusHandler))
     mux.HandleFunc("/admin/tunnel/start", authMiddleware(tunnelStartHandler))
     mux.HandleFunc("/admin/tunnel/stop", authMiddleware(tunnelStopHandler))
+    // MCP over HTTP for an AI agent (owner key only; see ownerOnlyPath).
+    mux.HandleFunc("/mcp", authMiddleware(mcpHandler))
 
     return corsMiddleware(mux)
 }

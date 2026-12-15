@@ -55,7 +55,7 @@ func isFriendKey(p string) bool {
 
 // ownerOnlyPath lists the routes a friend key may never call.
 func ownerOnlyPath(path string) bool {
-	return strings.HasPrefix(path, "/admin/") || path == "/stop" || path == "/sqlite" || path == "/captcha"
+	return strings.HasPrefix(path, "/admin/") || path == "/stop" || path == "/sqlite" || path == "/captcha" || path == "/mcp"
 }
 
 func friendRatePerMin() int {
