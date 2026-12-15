@@ -20,6 +20,7 @@ import (
     "net/http"
     "os"
     "os/signal"
+    "path/filepath"
     "syscall"
     "time"
 )
@@ -53,6 +54,11 @@ func NewHandler() http.Handler {
     mux.HandleFunc("/captcha", authMiddleware(captchaHandler))
     // Batch-mint device tokens from one browser harvest (Android app).
     mux.HandleFunc("/admin/mint", authMiddleware(mintHandler))
+    // Diagnostics: always-on, bounded, redacted. Owner-only via /admin/.
+    mux.HandleFunc("/admin/debug/state", authMiddleware(diagStateHandler))
+    mux.HandleFunc("/admin/debug/events", authMiddleware(diagEventsHandler))
+    mux.HandleFunc("/admin/debug/doctor", authMiddleware(diagDoctorHandler))
+    mux.HandleFunc("/admin/debug/export", authMiddleware(diagExportHandler))
     // Public-link tunnel (ngrok agent embedded). Start/stop/report the
     // endpoint without restarting the bridge; inert without NGROK_AUTHTOKEN.
     mux.HandleFunc("/admin/tunnel/status", authMiddleware(tunnelStatusHandler))
@@ -85,6 +91,22 @@ func Run() {
         os.Exit(1)
     }
     defer closeDB()
+
+    diagInit(filepath.Dir(dbPath))
+    diagAdd("start", "info", "bridge started", map[string]interface{}{
+        "version":      diagVersion(),
+        "port":         config.Server.Port,
+        "dbPath":       dbPath,
+        "verbose":      verbose,
+        "agentMode":    config.AgentMode,
+        "accounts":     len(config.ZaiTokens),
+        "sessionPool":  config.SessionPoolSize,
+        "sessionReuse": config.SessionReuseCount,
+        "authEnabled":  config.Auth.Enabled,
+    })
+    diagAdd("account", "info", "accounts loaded", map[string]interface{}{
+        "accounts": diagAccountStates(),
+    })
 
     gRunning.Store(true)
 

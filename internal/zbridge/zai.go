@@ -204,6 +204,10 @@ func initializeSession() error {
 		}
 		log.Printf("[Session] Token user: %s... (%s)", uidPreview, maskAccount(session.UserName))
 		session.Initialized = true
+		diagAdd("account", "info", "configured account selected", map[string]interface{}{
+			"fp":  fpToken(session.Token),
+			"exp": jwtExp(session.Token),
+		})
 		return nil
 	}
 
@@ -637,6 +641,13 @@ func sendToZAIStream(prompt string, opts struct {
 			cancel()
 			detail := truncateErrorBody(errBody)
 			lastErr = fmt.Errorf("Z.AI error 401: %s", detail)
+			tokenFP := fpToken(token)
+			diagAdd("account", "error", "upstream 401", map[string]interface{}{
+				"fp":      tokenFP,
+				"attempt": attempt + 1,
+				"detail":  detail,
+			})
+			diagRemember401(tokenFP, detail, attempt+1)
 			log.Printf("[API] Z.AI rejected the account token (attempt %d/%d): %s", attempt+1, maxAttempts, detail)
 			session.mu.Lock()
 			session.Initialized = false
@@ -777,21 +788,31 @@ func nextZAIAccount() {
 // limits. The next account also forces a session re-init so its own token and
 // user id are picked up on the following request.
 func rotateToken() {
+	var fp string
+	var idx, n int
 	session.mu.Lock()
-	n := len(config.ZaiTokens)
+	n = len(config.ZaiTokens)
 	if n > 1 {
 		session.tokenIndex++
-		idx := session.tokenIndex % n
+		idx = session.tokenIndex % n
 		session.Token = config.ZaiTokens[idx]
 		id, _ := decodeJWT(session.Token)
 		if id != "" {
 			session.UserID = id
 		}
+		fp = fpToken(session.Token)
 		// Force re-init so the newly selected account's identity is used.
 		session.Initialized = false
 		log.Printf("[API] Rotated Z.AI account -> index %d/%d", session.tokenIndex%n, n)
 	}
 	session.mu.Unlock()
+	if n > 1 {
+		diagAdd("account", "info", "rotated account", map[string]interface{}{
+			"fp":    fp,
+			"index": idx,
+			"count": n,
+		})
+	}
 }
 
 // isRetriableZAIError reports whether an error returned from the Z.AI call

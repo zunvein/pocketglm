@@ -2,13 +2,14 @@ package dev.zunvein.pocketglm
 
 import android.content.Context
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * Crash logger: an uncaught exception anywhere in the app process is written
- * to files/bridge/crash.log (and to crash-last.log), so a crash on a phone can
- * be read from Settings without adb. Installed from every Activity's onCreate;
+ * to files/bridge/crash.log and crash-last.log, so a crash on a phone can be
+ * read from Debug without adb. Installed from every entry Activity's onCreate;
  * the previous handler still runs, so system reporting is unchanged.
  */
 object CrashLog {
@@ -22,7 +23,7 @@ object CrashLog {
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
                 val dir = File(appCtx.filesDir, "bridge").apply { mkdirs() }
-                val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                 val lines = StringBuilder().append("[$stamp] thread=${t.name} ${e.javaClass.name}: ${e.message}\n")
                 for (el in e.stackTrace.take(30)) lines.append("    at $el\n")
                 val cause = e.cause

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"zai-api/internal/devmint"
 )
@@ -116,8 +117,21 @@ func verifyMinted(tokens []string) (string, int) {
 }
 
 func mintHandler(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	fp := ""
+	note := func(level, msg string, data map[string]interface{}) {
+		if data == nil {
+			data = map[string]interface{}{}
+		}
+		if fp != "" {
+			data["fp"] = fp
+		}
+		data["ms"] = time.Since(started).Milliseconds()
+		diagAdd("mint", level, msg, data)
+	}
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
+		note("warn", "wrong method", map[string]interface{}{"method": r.Method})
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{
 			"error": "use POST",
 		})
@@ -127,18 +141,22 @@ func mintHandler(w http.ResponseWriter, r *http.Request) {
 	var req mintRequest
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, mintMaxBodyBytes))
 	if err != nil {
+		note("error", "request body too large", nil)
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]interface{}{
 			"error": "request body too large",
 		})
 		return
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
+		note("error", "invalid JSON body", map[string]interface{}{"error": err.Error()})
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"error": "invalid JSON body",
 		})
 		return
 	}
+	fp = fpToken(req.Token)
 	if req.Token == "" {
+		note("error", "missing harvest", map[string]interface{}{"hasToken": false, "n": req.N})
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"error": "log1 and token are required",
 		})
@@ -146,12 +164,14 @@ func mintHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	log1s := log1Candidates(req)
 	if len(log1s) == 0 {
+		note("error", "missing harvest", map[string]interface{}{"hasToken": true, "n": req.N})
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"error": "log1 and token are required",
 		})
 		return
 	}
 	if req.N < 0 || req.N > mintMaxN {
+		note("error", "invalid n", map[string]interface{}{"n": req.N, "sessions": len(log1s)})
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"error": fmt.Sprintf("n must be between 0 and %d", mintMaxN),
 		})
@@ -162,6 +182,11 @@ func mintHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// The error text names the failed validation step only; it never
 		// echoes the submitted token or session material.
+		note("error", "harvest rejected", map[string]interface{}{
+			"n":        req.N,
+			"sessions": len(log1s),
+			"error":    err.Error(),
+		})
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
 			"error": "harvest rejected: " + err.Error(),
 		})
@@ -210,12 +235,32 @@ func mintHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err := insertTokens(all); err != nil {
 		logError("mint: insert failed: " + err.Error())
+		note("error", "pool write failed", map[string]interface{}{
+			"error":    err.Error(),
+			"inserted": len(all),
+		})
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
 			"error": "could not write to the token pool: " + err.Error(),
 		})
 		return
 	}
 	invalidateTokenCount()
+	level := "info"
+	if verdict == "rejected" || verdict == "inconclusive" {
+		level = "warn"
+	}
+	note(level, "mint result", map[string]interface{}{
+		"n":          req.N,
+		"sessions":   minted.Tried,
+		"session":    minted.Session + 1,
+		"skewMs":     minted.SkewMs,
+		"layout":     minted.Layout,
+		"verdict":    verdict,
+		"genuine":    genuineVerdict,
+		"inserted":   len(all),
+		"minted":     len(minted.Tokens),
+		"tokenCount": globalDBState.tokenCount(),
+	})
 
 	logInfo(fmt.Sprintf("mint: inserted %d device tokens (%d minted) from session %d/%d, minted=%s genuine=%s",
 		len(all), len(minted.Tokens), minted.Session+1, minted.Tried, verdict, genuineVerdict))
