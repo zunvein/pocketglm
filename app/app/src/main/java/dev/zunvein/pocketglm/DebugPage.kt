@@ -39,6 +39,7 @@ class DebugPage(
 ) {
     private val statusText: TextView
     private val accountsText: TextView
+    private val probeText: TextView
     private val mintText: TextView
     private val computeText: TextView
     private val doctorText: TextView
@@ -55,6 +56,7 @@ class DebugPage(
     init {
         statusText = codeText(12f)
         accountsText = codeText(11f)
+        probeText = codeText(11f).apply { text = "No probe yet." }
         mintText = codeText(11f)
         computeText = codeText(11f)
         doctorText = codeText(11f)
@@ -158,6 +160,21 @@ class DebugPage(
             },
         ))
 
+        val probeCard = card("Account probe")
+        probeCard.addView(
+            Ui.text(
+                ctx,
+                "Asks chat.z.ai about the saved account with its own token: GET /api/v1/auths/ (accepted or not) and POST /api/v1/auths/refresh (what the web client calls before expires_in). Works on an expired token too.",
+                13f,
+                R.color.textDim,
+            ),
+        )
+        probeCard.addView(probeText)
+        probeCard.addView(buttonRow(
+            action("Check account", Ui.Kind.PRIMARY) { probeAccount(false) },
+            action("Try refresh", Ui.Kind.PRIMARY) { probeAccount(true) },
+        ))
+
         val mintCard = card("Last mint")
         mintCard.addView(mintText)
 
@@ -198,7 +215,7 @@ class DebugPage(
         ))
 
         listOf(
-            statusCard, doctorCard, accountsCard, mintCard, computeCard,
+            statusCard, doctorCard, accountsCard, probeCard, mintCard, computeCard,
             eventsCard, logCard, exportCard,
         ).forEach { c ->
             col.addView(c, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply {
@@ -361,10 +378,62 @@ class DebugPage(
         val expired = list.count { it.isExpired() }
         val sb = StringBuilder("Saved on this phone: ${list.size} (${expired} expired)\n")
         for (a in list) {
-            sb.append(a.hint).append("  ").append(expiry(a.expiresAtSec)).append("\n")
+            sb.append(a.hint).append("  ").append(expiry(a.expiresAtSec))
+            if (a.mode.isNotEmpty()) sb.append("  mode=").append(a.mode)
+            if (a.savedAtSec > 0) sb.append("  saved ").append(stamp(a.savedAtSec))
+            sb.append("\n")
         }
         return sb.toString().trimEnd()
     }
+
+    // ── account probe ────────────────────────────────────────────────────
+
+    private fun probeAccount(refresh: Boolean) {
+        if (busy) return
+        val account = try { AccountStore.list(ctx).lastOrNull() } catch (e: Exception) { null }
+        if (account == null) {
+            probeText.text = "No saved account. Sign in first, then run this again."
+            return
+        }
+        busy = true
+        probeText.text = if (refresh) "POST /api/v1/auths/refresh ..." else "GET /api/v1/auths/ ..."
+        var rotated = false
+        scope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) {
+                    if (refresh) AccountProbe.refresh(ctx, account) else AccountProbe.check(ctx, account)
+                }
+                rotated = r.newToken.isNotEmpty()
+                probeText.text = Redact.text(ctx, renderProbe(account, r))
+            } catch (e: Exception) {
+                probeText.text = "Account probe failed: ${e.javaClass.simpleName}: ${e.message}"
+            } finally {
+                busy = false
+            }
+            if (rotated) refresh()
+        }
+    }
+
+    private fun renderProbe(a: AccountStore.Account, r: AccountProbe.Result): String {
+        val sb = StringBuilder()
+        sb.append(if (r.kind == "refresh") "POST /api/v1/auths/refresh" else "GET /api/v1/auths/")
+        sb.append("  HTTP ").append(r.code).append("  ").append(r.ms).append("ms")
+        sb.append(if (r.ok) "  OK" else "  FAILED").append("\n")
+        sb.append("account ").append(a.hint).append("  fp ").append(a.id).append("\n")
+        sb.append("mode ").append(a.mode.ifEmpty { "(not recorded at login)" }).append("\n")
+        sb.append(expiry(a.expiresAtSec)).append("\n")
+        sb.append(r.detail).append("\n")
+        if (r.newToken.isNotEmpty()) {
+            sb.append("new token fp ").append(AccountStore.fp(r.newToken))
+                .append(" saved; restart the bridge to use it")
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun stamp(sec: Long): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+            timeZone = TimeZone.getDefault()
+        }.format(Date(sec * 1000))
 
     private fun lastEvent(ev: JSONObject?, empty: String): String {
         if (ev == null) return empty

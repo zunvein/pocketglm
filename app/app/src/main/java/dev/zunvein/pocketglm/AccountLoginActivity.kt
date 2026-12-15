@@ -11,6 +11,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.Toast
+import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * Sign in to chat.z.ai inside the app.
@@ -83,16 +85,22 @@ class AccountLoginActivity : Activity() {
 
     private fun readToken() {
         confirm.isEnabled = false
-        webView.evaluateJavascript(
-            "(function(){try{return localStorage.getItem('token')||''}catch(e){return ''}})()"
-        ) { raw ->
+        webView.evaluateJavascript(READ_SESSION_JS) { raw ->
             confirm.isEnabled = true
-            val token = raw?.trim('"').orEmpty()
+            val session = try {
+                val inner = JSONTokener(raw ?: "").nextValue() as? String ?: ""
+                JSONObject(inner)
+            } catch (e: Exception) {
+                null
+            }
+            val token = session?.optString("token").orEmpty()
             if (!token.startsWith("eyJ")) {
                 toast("No login found yet. Finish signing in first.")
                 return@evaluateJavascript
             }
-            when (val r = AccountStore.add(applicationContext, token)) {
+            val mode = session?.optString("mode").orEmpty()
+            val pending = session?.optString("pending").orEmpty()
+            when (val r = AccountStore.add(applicationContext, token, mode, pending)) {
                 is AccountStore.AddResult.Added -> { toast("Account saved (${r.account.hint})"); wipeAndClose() }
                 AccountStore.AddResult.Duplicate -> { toast("That account is already saved"); wipeAndClose() }
                 AccountStore.AddResult.Guest ->
@@ -129,6 +137,14 @@ class AccountLoginActivity : Activity() {
     }
 
     companion object {
+        // The session mode decides whether the token can be renewed: token_v2
+        // keeps it in localStorage and refreshes via /auths/refresh; cookie_v2
+        // keeps the session in cookies, which this screen wipes on close.
+        private const val READ_SESSION_JS =
+            "(function(){try{return JSON.stringify({token:localStorage.getItem('token')||''," +
+                "mode:localStorage.getItem('web_session_mode')||''," +
+                "pending:localStorage.getItem('web_session_pending_mode')||''})}catch(e){return ''}})()"
+
         // Chrome on Android, without the "wv" marker that embedded WebViews carry.
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +

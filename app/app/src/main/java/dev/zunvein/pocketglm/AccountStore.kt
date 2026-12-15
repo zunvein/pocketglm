@@ -26,6 +26,12 @@ object AccountStore {
         private val guest: Boolean = false,
         /** The full address from the token; empty when the token carries none. */
         val email: String = "",
+        /** Session protocol the WebView reported at login: token_v2, cookie_v2 or legacy. */
+        val mode: String = "",
+        /** Login time in seconds, so the UI can show how long a token lived. */
+        val savedAtSec: Long = 0,
+        /** JWT iat when present; diagnostics only, never persisted. */
+        val iatSec: Long? = null,
     ) {
         val isGuest: Boolean get() = guest
 
@@ -59,9 +65,16 @@ object AccountStore {
         val arr = try { JSONArray(raw) } catch (e: Exception) { return emptyList() }
         val out = ArrayList<Account>()
         for (i in 0 until arr.length()) {
-            val blob = arr.optString(i)
+            val el = arr.opt(i)
+            val obj = el as? JSONObject
+            val blob = obj?.optString("t").orEmpty().ifEmpty { el as? String ?: "" }
+            if (blob.isEmpty()) continue
             val token = try { decrypt(blob) } catch (e: Exception) { null } ?: continue
-            parse(token)?.let { out.add(it) }
+            val acc = parse(token) ?: continue
+            out.add(
+                if (obj == null) acc
+                else acc.copy(mode = obj.optString("mode"), savedAtSec = obj.optLong("savedAt", 0))
+            )
         }
         // Earlier builds could save the anonymous guest token as an account.
         // Guests add nothing the bridge does not already have, so drop them.
@@ -74,7 +87,7 @@ object AccountStore {
     }
 
     @Synchronized
-    fun add(ctx: Context, input: String): AddResult {
+    fun add(ctx: Context, input: String, mode: String = "", pendingMode: String = ""): AddResult {
         val token = clean(input)
         if (!JWT_SHAPE.matches(token)) {
             AppLog.log(ctx, "account", "add rejected", mapOf("reason" to "not a JWT"))
@@ -95,16 +108,66 @@ object AccountStore {
             AppLog.log(ctx, "account", "add duplicate", mapOf("hint" to account.hint))
             return AddResult.Duplicate
         }
+        val saved = account.copy(
+            savedAtSec = System.currentTimeMillis() / 1000,
+            mode = mode.trim(),
+        )
         return try {
-            save(ctx, current + account)
+            save(ctx, current + saved)
             AppLog.log(ctx, "account", "saved", mapOf(
-                "hint" to account.hint,
-                "exp" to account.expiresAtSec,
+                "hint" to saved.hint,
+                "fp" to saved.id,
+                "exp" to saved.expiresAtSec,
+                "iat" to saved.iatSec,
+                "ttlSec" to ttlSec(saved),
+                "mode" to saved.mode,
+                "pending" to pendingMode.trim(),
+                "claims" to claimsOf(token),
             ))
-            AddResult.Added(account)
+            AddResult.Added(saved)
         } catch (e: Exception) {
             AppLog.log(ctx, "account", "save failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
             AddResult.StorageError("${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    /**
+     * Stores a token the server rotated (check or refresh), keeping the login
+     * time and mode. Returns null when the old record is gone or the write
+     * fails; the caller must treat that as "sign in again".
+     */
+    @Synchronized
+    fun replace(
+        ctx: Context,
+        oldId: String,
+        newToken: String,
+        mode: String = "",
+        expiresInSec: Long? = null,
+    ): Account? {
+        val current = list(ctx)
+        val idx = current.indexOfFirst { it.id == oldId }
+        if (idx < 0) return null
+        val old = current[idx]
+        val fresh = parse(newToken) ?: return null
+        val updated = fresh.copy(
+            expiresAtSec = fresh.expiresAtSec
+                ?: expiresInSec?.let { System.currentTimeMillis() / 1000 + it },
+            mode = mode.ifEmpty { old.mode },
+            savedAtSec = old.savedAtSec,
+        )
+        return try {
+            save(ctx, current.toMutableList().also { it[idx] = updated })
+            AppLog.log(ctx, "account", "token rotated", mapOf(
+                "hint" to updated.hint,
+                "oldFp" to oldId,
+                "fp" to updated.id,
+                "exp" to updated.expiresAtSec,
+                "mode" to updated.mode,
+            ))
+            updated
+        } catch (e: Exception) {
+            AppLog.log(ctx, "account", "rotate save failed", mapOf("error" to "${e.javaClass.simpleName}: ${e.message}"))
+            null
         }
     }
 
@@ -118,8 +181,19 @@ object AccountStore {
     }
 
     /** Comma-joined, unexpired tokens in the form the bridge reads (ZAI_TOKENS). */
-    fun tokensForBridge(ctx: Context): String =
-        list(ctx).filter { !it.isExpired() }.joinToString(",") { it.token }
+    fun tokensForBridge(ctx: Context): String {
+        val all = list(ctx)
+        val live = all.filter { !it.isExpired() }
+        val dropped = all.filter { it.isExpired() }
+        if (dropped.isNotEmpty()) {
+            AppLog.log(ctx, "account", "expired tokens skipped", mapOf(
+                "dropped" to dropped.size,
+                "fps" to dropped.joinToString(",") { it.id },
+                "exp" to dropped.joinToString(",") { it.expiresAtSec?.toString() ?: "-" },
+            ))
+        }
+        return live.joinToString(",") { it.token }
+    }
 
     // ── parsing ──────────────────────────────────────────────────────────
 
@@ -133,6 +207,7 @@ object AccountStore {
         return try {
             val json = JSONObject(String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP), Charsets.UTF_8))
             val exp = if (json.has("exp")) json.optLong("exp") else null
+            val iat = if (json.has("iat")) json.optLong("iat") else null
             val hint = json.optString("email").takeIf { it.isNotEmpty() }?.let(::maskEmail)
                 ?: json.optString("id").takeIf { it.isNotEmpty() }?.let { "id ..." + it.takeLast(4) }
                 ?: "account"
@@ -140,7 +215,7 @@ object AccountStore {
             val isGuest = email.endsWith("@guest.com", ignoreCase = true) ||
                 json.optString("name").startsWith("guest", ignoreCase = true) ||
                 json.optString("username").startsWith("guest", ignoreCase = true)
-            Account(fingerprint(token), token, exp, hint, isGuest, email)
+            Account(fingerprint(token), token, exp, hint, isGuest, email, iatSec = iat)
         } catch (e: Exception) {
             null
         }
@@ -151,6 +226,26 @@ object AccountStore {
         return if (at <= 1) "***" + e.substring(maxOf(at, 0)) else e.take(2) + "***" + e.substring(at)
     }
 
+    private fun claimsOf(token: String): String {
+        val parts = token.split('.')
+        if (parts.size != 3) return ""
+        return try {
+            val json = JSONObject(String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP), Charsets.UTF_8))
+            json.keys().asSequence().sorted().joinToString(",")
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    private fun ttlSec(a: Account): Long? {
+        val exp = a.expiresAtSec ?: return null
+        val iat = a.iatSec ?: return null
+        return if (exp > iat) exp - iat else null
+    }
+
+    /** Short public fingerprint for diagnostics (never the token). */
+    fun fp(token: String): String = fingerprint(token)
+
     private fun fingerprint(token: String): String =
         MessageDigest.getInstance("SHA-256").digest(token.toByteArray()).take(6)
             .joinToString("") { "%02x".format(it) }
@@ -159,7 +254,13 @@ object AccountStore {
 
     private fun save(ctx: Context, accounts: List<Account>) {
         val arr = JSONArray()
-        accounts.forEach { arr.put(encrypt(it.token)) }
+        accounts.forEach { a ->
+            arr.put(JSONObject().apply {
+                put("t", encrypt(a.token))
+                if (a.mode.isNotEmpty()) put("mode", a.mode)
+                if (a.savedAtSec > 0) put("savedAt", a.savedAtSec)
+            })
+        }
         if (!prefs(ctx).edit().putString(LIST, arr.toString()).commit()) {
             throw IllegalStateException("preferences write failed")
         }
