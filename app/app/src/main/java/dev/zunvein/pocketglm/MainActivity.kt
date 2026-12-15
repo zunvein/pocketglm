@@ -968,6 +968,7 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_LOGIN) renderAccounts()
         if (requestCode == REQ_REFRESH) {
+            refreshInFlight = false
             renderAccounts()
             if (resultCode == RESULT_OK && (isUp() || isStarting())) restartBridge()
         }
@@ -991,13 +992,12 @@ class MainActivity : AppCompatActivity() {
         if (!manual && System.currentTimeMillis() - lastRefreshAtMs < 5 * 60 * 1000L) return
         refreshInFlight = true
         lastRefreshAtMs = System.currentTimeMillis()
-        scope.launch {
-            try {
-                startActivityForResult(Intent(this@MainActivity, AccountRefreshActivity::class.java), REQ_REFRESH)
-            } finally {
-                refreshInFlight = false
-            }
-        }
+        AppLog.log(this, "account", "auto refresh requested", mapOf(
+            "fp" to acc.id,
+            "leftSec" to left,
+            "manual" to manual,
+        ))
+        startActivityForResult(Intent(this, AccountRefreshActivity::class.java), REQ_REFRESH)
     }
 
     // ── reset pool ───────────────────────────────────────────────────────
@@ -1048,6 +1048,7 @@ class MainActivity : AppCompatActivity() {
                 renderHome()
                 if (tab == 4) debugPage.refreshLogOnly()
                 maybeTopUp()
+                maybeRefreshAccount(manual = false)
                 delay(2000)
             }
         }
