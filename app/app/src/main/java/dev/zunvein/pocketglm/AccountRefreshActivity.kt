@@ -13,16 +13,15 @@ import org.json.JSONTokener
 /**
  * Refreshes the saved account token from inside a chat.z.ai page.
  *
- * Native HTTP calls to /auths/refresh always get 409 LEGACY_TOKEN_INVALID;
- * the same fetch inside the signed-in page returns 200 with a new token.
- * So this invisible activity loads chat.z.ai with the captured cookies and
- * the saved token in localStorage, runs that exact fetch, saves the new
- * token, and finishes. No UI, no input.
+ * Native HTTP and a freshly seeded WebView both get 409 LEGACY_TOKEN_INVALID;
+ * the fetch inside the real signed-in page gets 200. So this loads the chat
+ * home page with the captured cookies, puts the saved token back into
+ * localStorage and fetches in the same script (no gap for the page boot to
+ * overwrite it), saves the new token, and finishes. No UI, no input.
  */
 class AccountRefreshActivity : Activity() {
 
     private lateinit var webView: WebView
-    private var account: AccountStore.Account? = null
     private var finished = false
     private val main = Handler(Looper.getMainLooper())
     private var attempts = 0
@@ -34,7 +33,6 @@ class AccountRefreshActivity : Activity() {
             finish()
             return
         }
-        account = acc
         seedCookies(acc.cookie)
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
@@ -42,8 +40,7 @@ class AccountRefreshActivity : Activity() {
             settings.userAgentString = MOBILE_UA
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    seedStorage(acc)
-                    runRefreshFetch(acc)
+                    runSeedAndFetch(acc)
                 }
             }
         }
@@ -51,9 +48,10 @@ class AccountRefreshActivity : Activity() {
         AppLog.log(applicationContext, "account", "web refresh started", mapOf(
             "fp" to acc.id,
             "exp" to acc.expiresAtSec,
+            "hasCookie" to acc.cookie.isNotEmpty(),
         ))
         Bypass.prepare(this) {
-            if (!isDestroyed) webView.loadUrl("https://chat.z.ai/auth")
+            if (!isDestroyed) webView.loadUrl("https://chat.z.ai/")
         }
         // Hard deadline: never leave a headless WebView spinning.
         main.postDelayed({ finishOnce(RESULT_CANCELED, "timeout") }, 30_000)
@@ -69,14 +67,20 @@ class AccountRefreshActivity : Activity() {
         cm.flush()
     }
 
-    private fun seedStorage(acc: AccountStore.Account) {
-        val js = "localStorage.setItem('token', " + JSONObject.quote(acc.token) + ");" +
-            "localStorage.setItem('web_session_mode','token_v2');'seeded'"
+    private fun runSeedAndFetch(acc: AccountStore.Account) {
+        // One script: remember what the page set, overwrite it with our token,
+        // then fetch with that token inline. No gap for a page timer to win.
+        val js = "(function(){try{" +
+            "var before=localStorage.getItem('token')||'';" +
+            "var saved=" + JSONObject.quote(acc.token) + ";" +
+            "localStorage.setItem('token',saved);" +
+            "localStorage.setItem('web_session_mode','token_v2');" +
+            "window.__pglRefresh={state:'pending',beforeHead:before.slice(0,12),beforeLen:before.length,savedHead:saved.slice(0,12)};" +
+            "fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+saved},body:'{}'})" +
+            ".then(function(r){return r.text().then(function(b){var o=null;try{o=JSON.parse(b)}catch(e){}var d=o&&o.data;var ok=d&&typeof d.token==='string'&&d.token;var w=window.__pglRefresh;w.state='done';w.code=r.status;w.hasToken=!!ok;w.expiresIn=(d&&d.expires_in)||0;w.token=ok?d.token:'';w.err=(o&&o.detail&&(o.detail.code||o.detail))||''})})" +
+            ".catch(function(e){window.__pglRefresh.state='error';window.__pglRefresh.error=String(e)});" +
+            "return 'started'}catch(e){return 'err:'+e}})()"
         webView.evaluateJavascript(js) { }
-    }
-
-    private fun runRefreshFetch(acc: AccountStore.Account) {
-        webView.evaluateJavascript(REFRESH_JS) { }
         poll(acc)
     }
 
@@ -106,6 +110,8 @@ class AccountRefreshActivity : Activity() {
                         "code" to code,
                         "hasToken" to hasToken,
                         "expiresIn" to expiresIn,
+                        "beforeHead" to obj?.optString("beforeHead").orEmpty(),
+                        "beforeLen" to (obj?.optInt("beforeLen", 0) ?: 0),
                         "err" to obj?.optString("err").orEmpty().take(200),
                         "error" to obj?.optString("error").orEmpty().take(200),
                     ))
@@ -153,9 +159,6 @@ class AccountRefreshActivity : Activity() {
     }
 
     companion object {
-        // The web client's refresh call; result lands in window.__pglRefresh.
-        private const val REFRESH_JS = """(function(){try{var t=localStorage.getItem('token')||'';window.__pglRefresh={state:'pending'};fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+t},body:'{}'}).then(function(r){return r.text().then(function(b){var o=null;try{o=JSON.parse(b)}catch(e){}var d=o&&o.data;var ok=d&&typeof d.token==='string'&&d.token;window.__pglRefresh={state:'done',code:r.status,hasToken:!!ok,expiresIn:(d&&d.expires_in)||0,token:ok?d.token:'',err:(o&&o.detail&&(o.detail.code||o.detail))||''}})}).catch(function(e){window.__pglRefresh={state:'error',error:String(e)}});return 'started'}catch(e){return 'err:'+e}})()"""
-
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
