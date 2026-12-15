@@ -76,6 +76,11 @@ object AccountProbe {
                 setRequestProperty("Origin", BASE)
                 setRequestProperty("Referer", BASE + "/")
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                setRequestProperty("Sec-Fetch-Site", "same-origin")
+                setRequestProperty("Sec-Fetch-Mode", "cors")
+                setRequestProperty("Sec-Fetch-Dest", "empty")
                 if (cookie) setRequestProperty("Cookie", account.cookie)
                 if (refresh) {
                     setRequestProperty("X-WebUI-CSRF", "1")
@@ -197,7 +202,7 @@ object AccountProbe {
         val d = json?.opt("detail")
         if (d is JSONObject) {
             val code = d.optString("code")
-            if (code.isNotEmpty()) return code
+            if (code.isNotEmpty()) return (code + " | " + body.trim()).take(260)
             val text = d.optString("detail")
             if (text.isNotEmpty()) return text.take(240)
         }

@@ -591,10 +591,12 @@ class MainActivity : AppCompatActivity() {
         endpointText.text = buildString {
             append("This phone:\n")
             append("  OpenAI    http://127.0.0.1:3001/v1\n")
-            append("  Anthropic http://127.0.0.1:3001\n\n")
+            append("  Anthropic http://127.0.0.1:3001\n")
+            append("  MCP       http://127.0.0.1:3001/mcp  (Bearer API key)\n\n")
             append("Same Wi-Fi:\n")
             append("  OpenAI    http://$lan:3001/v1\n")
-            append("  Anthropic http://$lan:3001")
+            append("  Anthropic http://$lan:3001\n")
+            append("  MCP       http://$lan:3001/mcp")
             if (ip == null) append("\n  (no Wi-Fi address found, connect to Wi-Fi first)")
         }
         keyText.text = if (keyShown) key else AccountStore.mask(key)
@@ -628,7 +630,7 @@ class MainActivity : AppCompatActivity() {
             }
             s.online -> {
                 linkPill.setPill("Online", R.color.good)
-                linkText.text = s.url + "\n/v1 for OpenAI clients"
+                linkText.text = s.url + "\n/v1 for OpenAI clients\n/mcp for AI agents (Bearer key)"
             }
             s.starting -> {
                 linkPill.setPill("Connecting", R.color.warn)
