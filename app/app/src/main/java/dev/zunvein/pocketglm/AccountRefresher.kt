@@ -24,6 +24,9 @@ object AccountRefresher {
     private val main = Handler(Looper.getMainLooper())
     private var busy = false
 
+    /** Last refresh outcome as JSON, without the token. Read by DebugHttp. */
+    @Volatile var lastSummary: String = ""
+
     fun busy(): Boolean = busy
 
     /** Must be called on the main thread. [onDone] runs on the main thread. */
@@ -63,6 +66,21 @@ object AccountRefresher {
                         val code = obj?.optInt("code", 0) ?: 0
                         val hasToken = obj?.optBoolean("hasToken", false) ?: false
                         val expiresIn = obj?.optLong("expiresIn", 0) ?: 0L
+                        lastSummary = JSONObject().apply {
+                            put("state", state); put("code", code); put("hasToken", hasToken)
+                            put("expiresIn", expiresIn)
+                            put("how", obj?.optString("how").orEmpty())
+                            put("iat", obj?.optLong("iat", 0) ?: 0L)
+                            put("oldIat", obj?.optLong("oldIat", 0) ?: 0L)
+                            put("exp", obj?.optLong("exp", 0) ?: 0L)
+                            put("usedPage", obj?.optBoolean("usedPage", false) ?: false)
+                            put("curLen", obj?.optInt("curLen", 0) ?: 0)
+                            put("useLen", obj?.optInt("useLen", 0) ?: 0)
+                            put("cookieCode", obj?.optInt("cookieCode", 0) ?: 0)
+                            put("cookieErr", obj?.optString("cookieErr").orEmpty().take(200))
+                            put("err", obj?.optString("err").orEmpty().take(200))
+                            put("error", obj?.optString("error").orEmpty().take(200))
+                        }.toString()
                         AppLog.log(app, "account", "web refresh", mapOf(
                             "fp" to acc.id, "state" to state, "code" to code,
                             "hasToken" to hasToken, "expiresIn" to expiresIn,

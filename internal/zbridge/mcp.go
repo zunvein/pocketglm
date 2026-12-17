@@ -1,10 +1,12 @@
 package zbridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
 	"path/filepath"
+	"time"
 )
 
 // MCP (Model Context Protocol) over HTTP: stateless JSON-RPC 2.0, one request
@@ -151,6 +153,25 @@ func mcpTools() []map[string]interface{} {
 			"description": "Tail of bridge.log (redacted).",
 			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
 		},
+		{
+			"name":        "pocketglm_refresh",
+			"description": "Run the account refresh right now (hidden WebView, the same path the 20-minute tick uses) and return the outcome: how (boot/cookie/bearer), code, iat, exp, err. Blocks until it finishes.",
+			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+		},
+		{
+			"name":        "pocketglm_eval",
+			"description": "Run a JS snippet in a hidden WebView on chat.z.ai with the account cookies, then return what it returned (or window.__pglResult). Lets refresh hypotheses be tested without rebuilding the APK.",
+			"inputSchema": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"js":     map[string]interface{}{"type": "string", "description": "JS to run on page load; return a value or set window.__pglResult"},
+					"url":    map[string]interface{}{"type": "string", "description": "page to load first (default https://chat.z.ai/)"},
+					"waitMs": map[string]interface{}{"type": "integer", "description": "how long to wait for window.__pglResult (default 15000)"},
+					"clear":  map[string]interface{}{"type": "boolean", "description": "clear localStorage token/web_session_mode and reload before running"},
+				},
+				"required": []interface{}{"js"},
+			},
+		},
 	}
 }
 
@@ -201,6 +222,24 @@ func mcpCallTool(name string, args map[string]interface{}) (string, bool) {
 	case "pocketglm_log":
 		dir := filepath.Dir(dbPath)
 		return redactDiagText(readTail(filepath.Join(dir, "bridge.log"), diagExportTailByte)), false
+	case "pocketglm_refresh":
+		return appConsoleCall("/refresh", nil, 50*time.Second), false
+	case "pocketglm_eval":
+		js, _ := args["js"].(string)
+		if js == "" {
+			return `{"ok":false,"error":"js required"}`, true
+		}
+		payload := map[string]interface{}{"js": js}
+		if v, ok := args["url"].(string); ok && v != "" {
+			payload["url"] = v
+		}
+		if v, ok := args["waitMs"].(float64); ok && v > 0 {
+			payload["waitMs"] = int(v)
+		}
+		if v, ok := args["clear"].(bool); ok {
+			payload["clear"] = v
+		}
+		return appConsoleCall("/eval", payload, 60*time.Second), false
 	default:
 		return "unknown tool: " + name, true
 	}
@@ -211,5 +250,28 @@ func mcpJSON(v interface{}) string {
 	if err != nil {
 		return `{"error":"marshal failed"}`
 	}
+	return string(b)
+}
+
+// appConsoleCall forwards to the app's loopback debug console (DebugHttp.kt):
+// the bridge has no WebView, so refresh and eval run inside the app process.
+func appConsoleCall(path string, payload interface{}, timeout time.Duration) string {
+	var body io.Reader
+	if payload != nil {
+		b, _ := json.Marshal(payload)
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:3002"+path, body)
+	if err != nil {
+		return mcpJSON(map[string]interface{}{"ok": false, "error": err.Error()})
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return mcpJSON(map[string]interface{}{"ok": false, "error": "app console: " + err.Error()})
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return string(b)
 }

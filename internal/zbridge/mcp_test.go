@@ -60,7 +60,7 @@ func TestMCPToolsList(t *testing.T) {
 	for _, tl := range resp.Result.Tools {
 		got[tl.Name] = true
 	}
-	for _, want := range []string{"pocketglm_state", "pocketglm_events", "pocketglm_doctor", "pocketglm_export"} {
+	for _, want := range []string{"pocketglm_state", "pocketglm_events", "pocketglm_doctor", "pocketglm_export", "pocketglm_refresh", "pocketglm_eval"} {
 		if !got[want] {
 			t.Fatalf("tool %q missing from %v", want, got)
 		}
@@ -142,5 +142,20 @@ func TestMCPIsOwnerOnly(t *testing.T) {
 	}
 	if ownerOnlyPath("/v1/chat/completions") {
 		t.Fatal("chat must stay available to friend keys")
+	}
+}
+
+func TestMCPEvalNeedsJS(t *testing.T) {
+	rec := mcpPost(t, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"pocketglm_eval","arguments":{}}}`)
+	if !strings.Contains(rec.Body.String(), "js required") {
+		t.Fatalf("expected js required, got %s", rec.Body.String())
+	}
+}
+
+func TestMCPRefreshReportsMissingConsole(t *testing.T) {
+	// No app console on 127.0.0.1:3002 in tests: the tool must say so, not hang.
+	rec := mcpPost(t, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"pocketglm_refresh","arguments":{}}}`)
+	if !strings.Contains(rec.Body.String(), "app console") {
+		t.Fatalf("expected app console error, got %s", rec.Body.String())
 	}
 }

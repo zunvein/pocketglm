@@ -60,6 +60,7 @@ class BridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        DebugHttp.start(this)
         when (intent?.action) {
             ACTION_START, ACTION_RESTART -> startBridge()
             ACTION_STOP -> stopBridge()
