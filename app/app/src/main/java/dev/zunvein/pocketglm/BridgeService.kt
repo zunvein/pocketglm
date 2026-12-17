@@ -355,7 +355,7 @@ class BridgeService : Service() {
         // The server hands back the same token until it is close to exp, so try
         // in a short window near expiry and retry every tick until it rotates.
         val left = exp - System.currentTimeMillis() / 1000
-        if (left > 3 * 60 || left < -5 * 60) return
+        if (left > 3 * 60 || left < -15 * 60) return
         val now = System.currentTimeMillis()
         if (now - lastRefreshAtMs < 60 * 1000L) return
         lastRefreshAtMs = now

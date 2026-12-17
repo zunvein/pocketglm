@@ -43,6 +43,7 @@ object AccountRefresher {
         var attempts = 0
         var finished = false
         var cleared = false
+        var gen = 0
         fun finish(ok: Boolean, why: String) {
             if (finished) return
             finished = true
@@ -55,12 +56,12 @@ object AccountRefresher {
             try { web.destroy() } catch (e: Exception) { }
             onDone(ok, why)
         }
-        fun poll() {
-            if (finished) return
+        fun poll(g: Int) {
+            if (finished || g != gen) return
             attempts++
             if (attempts > 40) { finish(false, "timeout"); return }
             main.postDelayed({
-                if (finished) return@postDelayed
+                if (finished || g != gen) return@postDelayed
                 web.evaluateJavascript("JSON.stringify(window.__pglRefresh||{})") { raw ->
                     val obj = try {
                         JSONObject(JSONTokener(raw ?: "").nextValue() as? String ?: "")
@@ -118,7 +119,7 @@ object AccountRefresher {
                             finish(false, "code $code")
                         }
                     } else {
-                        poll()
+                        poll(g)
                     }
                 }
             }, 400)
@@ -132,8 +133,11 @@ object AccountRefresher {
                     web.evaluateJavascript(CLEAR_JS) { web.loadUrl("https://chat.z.ai/") }
                     return
                 }
+                // A redirect (login page after expiry) fires onPageFinished again:
+                // bump the generation so only the newest page's poll loop runs.
+                gen++
                 web.evaluateJavascript(JS_REFRESH.replace("__SAVED__", JSONObject.quote(acc.token))) { }
-                poll()
+                poll(gen)
             }
         }
         main.postDelayed({ finish(false, "timeout") }, 30_000)
@@ -161,7 +165,7 @@ object AccountRefresher {
     // Polls localStorage for the account token the SPA writes after its own
     // cookie-only refresh; if the page stays empty, falls back to the same call
     // without the bearer, then to the old bearer call for comparison.
-    private const val JS_REFRESH = """(function(){try{var saved=__SAVED__;var w=window.__pglRefresh={state:'pending',tries:0};function claims(t){try{var p=(t||'').split('.')[1];if(!p)return null;p=p.replace(/-/g,'+').replace(/_/g,'/');while(p.length%4)p+='=';return JSON.parse(atob(p))}catch(e){return null}}var oldIat=((claims(saved)||{}).iat)||0;w.oldIat=oldIat;function acct(c){return !!(c&&c.exp&&(c.email||'').indexOf('@guest.com')<0)}function got(t,how){var c=claims(t)||{};var cur=localStorage.getItem('token')||'';w.state='done';w.code=200;w.hasToken=true;w.token=t;w.how=how;w.usedPage=(how==='boot');w.curLen=cur.length;w.useLen=t.length;w.iat=(c.iat||0);w.exp=(c.exp||0);w.expiresIn=Math.max(0,(c.exp||0)-Math.floor(Date.now()/1000));w.err='';w.error=''}function fail(code,err){w.state='done';w.code=code;w.hasToken=false;w.err=err||'';w.error=''}function parse(r,b){var o=null;try{o=JSON.parse(b)}catch(e){}return {status:r.status,tok:(o&&o.data&&typeof o.data.token==='string'&&o.data.token)||'',err:(o&&o.detail&&(o.detail.code||o.detail))||''}}function bearer(){fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+saved},body:'{}'}).then(function(r){return r.text().then(function(b){var p=parse(r,b);if(p.status===200&&p.tok){got(p.tok,'bearer')}else{fail(p.status,p.err)}})}).catch(function(e){w.state='error';w.error=String(e)})}function cookie(){fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1'},body:'{}'}).then(function(r){return r.text().then(function(b){var p=parse(r,b);if(p.status===200&&p.tok){got(p.tok,'cookie')}else{w.cookieCode=p.status;w.cookieErr=p.err;bearer()}})}).catch(function(e){w.cookieErr=String(e);bearer()})}function step(){var cur=localStorage.getItem('token')||'';var c=claims(cur);if(acct(c)){got(cur,'boot');return}if(w.tries<20){w.tries++;setTimeout(step,400);return}cookie()}step();return 'started'}catch(e){return 'err:'+e}})()"""
+    private const val JS_REFRESH = """(function(){try{var saved=__SAVED__;var w=window.__pglRefresh={state:'pending',tries:0};function claims(t){try{var p=(t||'').split('.')[1];if(!p)return null;p=p.replace(/-/g,'+').replace(/_/g,'/');while(p.length%4)p+='=';return JSON.parse(atob(p))}catch(e){return null}}var oldIat=((claims(saved)||{}).iat)||0;w.oldIat=oldIat;function acct(c){return !!(c&&c.exp&&c.exp>Math.floor(Date.now()/1000)+60&&(c.email||'').indexOf('@guest.com')<0)}function got(t,how){var c=claims(t)||{};var cur=localStorage.getItem('token')||'';w.state='done';w.code=200;w.hasToken=true;w.token=t;w.how=how;w.usedPage=(how==='boot');w.curLen=cur.length;w.useLen=t.length;w.iat=(c.iat||0);w.exp=(c.exp||0);w.expiresIn=Math.max(0,(c.exp||0)-Math.floor(Date.now()/1000));w.err='';w.error=''}function fail(code,err){w.state='done';w.code=code;w.hasToken=false;w.err=err||'';w.error=''}function parse(r,b){var o=null;try{o=JSON.parse(b)}catch(e){}return {status:r.status,tok:(o&&o.data&&typeof o.data.token==='string'&&o.data.token)||'',err:(o&&o.detail&&(o.detail.code||o.detail))||''}}function bearer(){fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+saved},body:'{}'}).then(function(r){return r.text().then(function(b){var p=parse(r,b);if(p.status===200&&p.tok){got(p.tok,'bearer')}else{fail(p.status,p.err)}})}).catch(function(e){w.state='error';w.error=String(e)})}function cookie(){fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1'},body:'{}'}).then(function(r){return r.text().then(function(b){var p=parse(r,b);if(p.status===200&&p.tok){got(p.tok,'cookie')}else{w.cookieCode=p.status;w.cookieErr=p.err;bearer()}})}).catch(function(e){w.cookieErr=String(e);bearer()})}function step(){var cur=localStorage.getItem('token')||'';var c=claims(cur);if(acct(c)){got(cur,'boot');return}if(w.tries<10){w.tries++;setTimeout(step,400);return}cookie()}step();return 'started'}catch(e){return 'err:'+e}})()"""
 
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +

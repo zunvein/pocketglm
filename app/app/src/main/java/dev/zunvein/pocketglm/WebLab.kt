@@ -61,7 +61,7 @@ object WebLab {
             }
             main.postDelayed({
                 if (finished) return@postDelayed
-                web.evaluateJavascript("JSON.stringify(window.__pglResult===undefined?null:window.__pglResult)") { raw ->
+                web.evaluateJavascript("window.__pglResult===undefined?null:window.__pglResult") { raw ->
                     val v = raw?.trim().orEmpty()
                     if (!isNullJson(v)) {
                         finish(JSONObject().put("ok", true).put("result", wrap(v)))
