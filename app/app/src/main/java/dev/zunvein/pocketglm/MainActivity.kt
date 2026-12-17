@@ -988,8 +988,12 @@ class MainActivity : AppCompatActivity() {
         val exp = acc.expiresAtSec ?: return
         val now = System.currentTimeMillis() / 1000
         val left = exp - now
-        if (!manual && left > 20 * 60) return
-        if (!manual && System.currentTimeMillis() - lastRefreshAtMs < 5 * 60 * 1000L) return
+        // Auto refresh lives in BridgeService (it runs while the UI is closed).
+        if (!manual) return
+        if (left <= 0) {
+            toast("The token already expired - sign in again")
+            return
+        }
         refreshInFlight = true
         lastRefreshAtMs = System.currentTimeMillis()
         AppLog.log(this, "account", "auto refresh requested", mapOf(

@@ -336,7 +336,32 @@ class BridgeService : Service() {
                     main.post { onHealth(h) }
                 }.start()
             }
+            maybeRefreshAccountBg()
             main.postDelayed(this, TICK_MS)
+        }
+    }
+
+    private var lastRefreshAtMs = 0L
+
+    /**
+     * Keeps the saved account alive while the app UI is closed: the token
+     * lives one hour, so refresh it from a hidden WebView in the last 20 min.
+     */
+    private fun maybeRefreshAccountBg() {
+        if (AccountRefresher.busy()) return
+        val acc = try { AccountStore.list(this).lastOrNull() } catch (e: Exception) { null } ?: return
+        val exp = acc.expiresAtSec ?: return
+        val left = exp - System.currentTimeMillis() / 1000
+        if (left <= 0 || left > 20 * 60) return
+        val now = System.currentTimeMillis()
+        if (now - lastRefreshAtMs < 5 * 60 * 1000L) return
+        lastRefreshAtMs = now
+        AppLog.log(this, "account", "auto refresh requested", mapOf(
+            "fp" to acc.id, "leftSec" to left, "manual" to false, "src" to "service",
+        ))
+        AccountRefresher.refresh(this, acc) { ok ->
+            AppLog.log(this, "account", if (ok) "auto refresh done" else "auto refresh failed", mapOf("fp" to acc.id))
+            if (ok) startBridge()
         }
     }
 

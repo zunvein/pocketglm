@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 )
 
 // MCP (Model Context Protocol) over HTTP: stateless JSON-RPC 2.0, one request
@@ -140,6 +141,16 @@ func mcpTools() []map[string]interface{} {
 			"description": "Redacted diagnostics bundle: state, events, bridge.log tail and app-events.jsonl tail (includes the app's account probe results).",
 			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
 		},
+		{
+			"name":        "pocketglm_probe",
+			"description": "Ask Z.AI right now whether each configured account token is accepted (GET /api/v1/auths/). Returns HTTP status, exp and the body detail.",
+			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+		},
+		{
+			"name":        "pocketglm_log",
+			"description": "Tail of bridge.log (redacted).",
+			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+		},
 	}
 }
 
@@ -174,6 +185,22 @@ func mcpCallTool(name string, args map[string]interface{}) (string, bool) {
 		return mcpJSON(map[string]interface{}{"ok": ok, "deep": deep, "checks": checks}), false
 	case "pocketglm_export":
 		return mcpJSON(diagExportBundle()), false
+	case "pocketglm_probe":
+		type probeResult struct {
+			FP     string `json:"fp"`
+			Exp    int64  `json:"exp"`
+			Status int    `json:"status"`
+			Detail string `json:"detail"`
+		}
+		out := make([]probeResult, 0, len(config.ZaiTokens))
+		for _, tok := range config.ZaiTokens {
+			status, detail, _ := diagCheckAccount(tok)
+			out = append(out, probeResult{FP: fpToken(tok), Exp: jwtExp(tok), Status: status, Detail: detail})
+		}
+		return mcpJSON(map[string]interface{}{"checked": len(out), "accounts": out}), false
+	case "pocketglm_log":
+		dir := filepath.Dir(dbPath)
+		return redactDiagText(readTail(filepath.Join(dir, "bridge.log"), diagExportTailByte)), false
 	default:
 		return "unknown tool: " + name, true
 	}
