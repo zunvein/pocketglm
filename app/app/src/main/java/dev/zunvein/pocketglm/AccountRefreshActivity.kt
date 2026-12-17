@@ -16,7 +16,7 @@ class AccountRefreshActivity : Activity() {
             finish()
             return
         }
-        AccountRefresher.refresh(this, acc) { ok ->
+        AccountRefresher.refresh(this, acc) { ok, _ ->
             setResult(if (ok) RESULT_OK else RESULT_CANCELED)
             finish()
         }

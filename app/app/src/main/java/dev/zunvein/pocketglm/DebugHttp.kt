@@ -86,13 +86,14 @@ object DebugHttp {
         if (AccountRefresher.busy()) return JSONObject().put("ok", false).put("error", "busy").toString()
         val latch = CountDownLatch(1)
         var ok = false
+        var why = ""
         main.post {
-            AccountRefresher.refresh(app, acc) { ok2 -> ok = ok2; latch.countDown() }
+            AccountRefresher.refresh(app, acc) { ok2, why2 -> ok = ok2; why = why2; latch.countDown() }
         }
         if (!latch.await(45, TimeUnit.SECONDS)) {
             return JSONObject().put("ok", false).put("error", "timeout").toString()
         }
-        val out = JSONObject().put("ok", ok).put("fp", acc.id)
+        val out = JSONObject().put("ok", ok).put("why", why).put("fp", acc.id)
         try {
             out.put("detail", JSONObject(AccountRefresher.lastSummary.ifEmpty { "{}" }))
         } catch (e: Exception) { }

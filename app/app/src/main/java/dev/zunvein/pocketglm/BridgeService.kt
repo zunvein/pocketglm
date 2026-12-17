@@ -352,16 +352,19 @@ class BridgeService : Service() {
         if (AccountRefresher.busy()) return
         val acc = try { AccountStore.list(this).lastOrNull() } catch (e: Exception) { null } ?: return
         val exp = acc.expiresAtSec ?: return
+        // The server hands back the same token until it is close to exp, so try
+        // in a short window near expiry and retry every tick until it rotates.
         val left = exp - System.currentTimeMillis() / 1000
-        if (left <= 0 || left > 20 * 60) return
+        if (left > 3 * 60 || left < -5 * 60) return
         val now = System.currentTimeMillis()
-        if (now - lastRefreshAtMs < 5 * 60 * 1000L) return
+        if (now - lastRefreshAtMs < 60 * 1000L) return
         lastRefreshAtMs = now
         AppLog.log(this, "account", "auto refresh requested", mapOf(
             "fp" to acc.id, "leftSec" to left, "manual" to false, "src" to "service",
         ))
-        AccountRefresher.refresh(this, acc) { ok ->
-            AppLog.log(this, "account", if (ok) "auto refresh done" else "auto refresh failed", mapOf("fp" to acc.id))
+        AccountRefresher.refresh(this, acc) { ok, why ->
+            val what = if (ok) "auto refresh done" else if (why == "unchanged") "auto refresh unchanged" else "auto refresh failed"
+            AppLog.log(this, "account", what, mapOf("fp" to acc.id, "why" to why))
             if (ok) startBridge()
         }
     }

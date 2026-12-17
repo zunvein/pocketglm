@@ -30,7 +30,7 @@ object AccountRefresher {
     fun busy(): Boolean = busy
 
     /** Must be called on the main thread. [onDone] runs on the main thread. */
-    fun refresh(ctx: Context, acc: AccountStore.Account, onDone: (Boolean) -> Unit) {
+    fun refresh(ctx: Context, acc: AccountStore.Account, onDone: (Boolean, String) -> Unit) {
         if (busy) return
         busy = true
         val app = ctx.applicationContext
@@ -47,9 +47,13 @@ object AccountRefresher {
             if (finished) return
             finished = true
             busy = false
-            if (!ok) AppLog.log(app, "account", "web refresh failed", mapOf("why" to why))
+            when {
+                ok -> { }
+                why == "unchanged" -> AppLog.log(app, "account", "web refresh unchanged", mapOf("fp" to acc.id))
+                else -> AppLog.log(app, "account", "web refresh failed", mapOf("why" to why))
+            }
             try { web.destroy() } catch (e: Exception) { }
-            onDone(ok)
+            onDone(ok, why)
         }
         fun poll() {
             if (finished) return
@@ -98,12 +102,18 @@ object AccountRefresher {
                         ))
                         if (code == 200 && hasToken) {
                             val fresh = obj?.optString("token").orEmpty()
-                            val cookieHeader = (CookieManager.getInstance().getCookie("https://chat.z.ai") ?: "").ifEmpty { null }
-                            val updated = AccountStore.replace(
-                                app, acc.id, fresh, acc.mode,
-                                if (expiresIn > 0) expiresIn else null, cookieHeader,
-                            )
-                            finish(updated != null, if (updated != null) "refreshed" else "save failed")
+                            if (fresh == acc.token) {
+                                // The server hands back the same token while it is
+                                // still valid; the tick will try again closer to exp.
+                                finish(false, "unchanged")
+                            } else {
+                                val cookieHeader = (CookieManager.getInstance().getCookie("https://chat.z.ai") ?: "").ifEmpty { null }
+                                val updated = AccountStore.replace(
+                                    app, acc.id, fresh, acc.mode,
+                                    if (expiresIn > 0) expiresIn else null, cookieHeader,
+                                )
+                                finish(updated != null, if (updated != null) "refreshed" else "save failed")
+                            }
                         } else {
                             finish(false, "code $code")
                         }

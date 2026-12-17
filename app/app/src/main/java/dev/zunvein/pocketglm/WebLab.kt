@@ -63,7 +63,7 @@ object WebLab {
                 if (finished) return@postDelayed
                 web.evaluateJavascript("JSON.stringify(window.__pglResult===undefined?null:window.__pglResult)") { raw ->
                     val v = raw?.trim().orEmpty()
-                    if (v.isNotEmpty() && v != "null") {
+                    if (!isNullJson(v)) {
                         finish(JSONObject().put("ok", true).put("result", wrap(v)))
                     } else poll()
                 }
@@ -78,7 +78,7 @@ object WebLab {
                 }
                 web.evaluateJavascript(js) { raw ->
                     val v = raw?.trim().orEmpty()
-                    if (v.isNotEmpty() && v != "null") {
+                    if (!isNullJson(v)) {
                         finish(JSONObject().put("ok", true).put("result", wrap(v)))
                     } else {
                         poll()
@@ -89,6 +89,17 @@ object WebLab {
         if (acc != null && acc.cookie.isNotEmpty()) seedCookies(acc.cookie)
         main.postDelayed({ finish(JSONObject().put("ok", false).put("error", "page load timeout")) }, waitMs + 10_000)
         web.loadUrl(url)
+    }
+
+    // evaluateJavascript JSON-encodes its result, so a missing value arrives
+    // as the string "null" (quoted) and a real JSON null as null.
+    private fun isNullJson(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isEmpty() || t == "null") return true
+        return try {
+            val v = JSONTokener(t).nextValue()
+            v == null || v == JSONObject.NULL
+        } catch (e: Exception) { false }
     }
 
     private fun seedCookies(header: String) {
