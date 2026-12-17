@@ -12,10 +12,13 @@ import org.json.JSONTokener
 /**
  * Refreshes the saved account token from inside a chat.z.ai page.
  *
- * Native HTTP gets 409 LEGACY_TOKEN_INVALID; the fetch inside the real page
- * gets 200. This runs that fetch in a hidden WebView, seeded with the saved
- * token and the captured cookies, and saves the new token. Runs from the
- * foreground service so it works while the app UI is closed.
+ * Native HTTP gets 409 LEGACY_TOKEN_INVALID, and so does the in-page fetch
+ * when it carries an Authorization header. The one call the server accepts is
+ * the one the site itself makes on a fresh browser: with no token in
+ * localStorage the SPA posts /api/v1/auths/refresh with the cookies alone.
+ * With a token there the SPA skips that call, so this clears the page's token,
+ * reloads once, and takes the account token the page writes back. Runs from
+ * the foreground service so it works while the app UI is closed.
  */
 object AccountRefresher {
     private val main = Handler(Looper.getMainLooper())
@@ -36,6 +39,7 @@ object AccountRefresher {
         }
         var attempts = 0
         var finished = false
+        var cleared = false
         fun finish(ok: Boolean, why: String) {
             if (finished) return
             finished = true
@@ -62,17 +66,21 @@ object AccountRefresher {
                         AppLog.log(app, "account", "web refresh", mapOf(
                             "fp" to acc.id, "state" to state, "code" to code,
                             "hasToken" to hasToken, "expiresIn" to expiresIn,
-                            "beforeHead" to obj?.optString("beforeHead").orEmpty(),
-                            "beforeLen" to (obj?.optInt("beforeLen", 0) ?: 0),
+                            "how" to obj?.optString("how").orEmpty(),
+                            "iat" to (obj?.optLong("iat", 0) ?: 0L),
+                            "oldIat" to (obj?.optLong("oldIat", 0) ?: 0L),
+                            "exp" to (obj?.optLong("exp", 0) ?: 0L),
                             "usedPage" to (obj?.optBoolean("usedPage", false) ?: false),
                             "curLen" to (obj?.optInt("curLen", 0) ?: 0),
                             "useLen" to (obj?.optInt("useLen", 0) ?: 0),
+                            "cookieCode" to (obj?.optInt("cookieCode", 0) ?: 0),
+                            "cookieErr" to obj?.optString("cookieErr").orEmpty().take(200),
                             "err" to obj?.optString("err").orEmpty().take(200),
                             "error" to obj?.optString("error").orEmpty().take(200),
                         ))
                         if (code == 200 && hasToken) {
                             val fresh = obj?.optString("token").orEmpty()
-                            val cookieHeader = CookieManager.getInstance().getCookie("https://chat.z.ai") ?: ""
+                            val cookieHeader = (CookieManager.getInstance().getCookie("https://chat.z.ai") ?: "").ifEmpty { null }
                             val updated = AccountStore.replace(
                                 app, acc.id, fresh, acc.mode,
                                 if (expiresIn > 0) expiresIn else null, cookieHeader,
@@ -89,19 +97,14 @@ object AccountRefresher {
         }
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
-                val js = "(function(){try{" +
-                    "var saved=" + JSONObject.quote(acc.token) + ";" +
-                    "function isAcct(t){try{var p=(t||'').split('.')[1];if(!p)return false;p=p.replace(/-/g,'+').replace(/_/g,'/');while(p.length%4)p+='=';var j=JSON.parse(atob(p));return !!j.exp&&(j.email||'').indexOf('@guest.com')<0}catch(e){return false}}" +
-                    "window.__pglRefresh={state:'pending',tries:0};" +
-                    "function step(){var w=window.__pglRefresh;var cur=localStorage.getItem('token')||'';" +
-                    "if(!isAcct(cur)&&w.tries<20){w.tries++;setTimeout(step,250);return}" +
-                    "var use=isAcct(cur)?cur:saved;if(use!==cur)localStorage.setItem('token',use);" +
-                    "w.usedPage=isAcct(cur);w.curLen=cur.length;w.useLen=use.length;" +
-                    "fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+use},body:'{}'})" +
-                    ".then(function(r){return r.text().then(function(b){var o=null;try{o=JSON.parse(b)}catch(e){}var d=o&&o.data;var ok=d&&typeof d.token==='string'&&d.token;w.state='done';w.code=r.status;w.hasToken=!!ok;w.expiresIn=(d&&d.expires_in)||0;w.token=ok?d.token:'';w.err=(o&&o.detail&&(o.detail.code||o.detail))||''})})" +
-                    ".catch(function(e){w.state='error';w.error=String(e)})}" +
-                    "step();return 'started'}catch(e){return 'err:'+e}})()"
-                web.evaluateJavascript(js) { }
+                if (!cleared) {
+                    cleared = true
+                    // Boot the page like a fresh browser: no token in localStorage
+                    // makes the SPA run its own cookie-only /auths/refresh.
+                    web.evaluateJavascript(CLEAR_JS) { web.loadUrl("https://chat.z.ai/") }
+                    return
+                }
+                web.evaluateJavascript(JS_REFRESH.replace("__SAVED__", JSONObject.quote(acc.token))) { }
                 poll()
             }
         }
@@ -121,6 +124,16 @@ object AccountRefresher {
         }
         cm.flush()
     }
+
+    private const val CLEAR_JS =
+        "(function(){try{localStorage.removeItem('token');localStorage.removeItem('web_session_mode');" +
+            "localStorage.removeItem('web_session_cookie_login');localStorage.removeItem('web_session_upgrade_declined');" +
+            "sessionStorage.removeItem('web_session_pending_mode');return 'cleared'}catch(e){return 'err:'+e}})()"
+
+    // Polls localStorage for the account token the SPA writes after its own
+    // cookie-only refresh; if the page stays empty, falls back to the same call
+    // without the bearer, then to the old bearer call for comparison.
+    private const val JS_REFRESH = """(function(){try{var saved=__SAVED__;var w=window.__pglRefresh={state:'pending',tries:0};function claims(t){try{var p=(t||'').split('.')[1];if(!p)return null;p=p.replace(/-/g,'+').replace(/_/g,'/');while(p.length%4)p+='=';return JSON.parse(atob(p))}catch(e){return null}}var oldIat=((claims(saved)||{}).iat)||0;w.oldIat=oldIat;function acct(c){return !!(c&&c.exp&&(c.email||'').indexOf('@guest.com')<0)}function got(t,how){var c=claims(t)||{};var cur=localStorage.getItem('token')||'';w.state='done';w.code=200;w.hasToken=true;w.token=t;w.how=how;w.usedPage=(how==='boot');w.curLen=cur.length;w.useLen=t.length;w.iat=(c.iat||0);w.exp=(c.exp||0);w.expiresIn=Math.max(0,(c.exp||0)-Math.floor(Date.now()/1000));w.err='';w.error=''}function fail(code,err){w.state='done';w.code=code;w.hasToken=false;w.err=err||'';w.error=''}function parse(r,b){var o=null;try{o=JSON.parse(b)}catch(e){}return {status:r.status,tok:(o&&o.data&&typeof o.data.token==='string'&&o.data.token)||'',err:(o&&o.detail&&(o.detail.code||o.detail))||''}}function bearer(){fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+saved},body:'{}'}).then(function(r){return r.text().then(function(b){var p=parse(r,b);if(p.status===200&&p.tok){got(p.tok,'bearer')}else{fail(p.status,p.err)}})}).catch(function(e){w.state='error';w.error=String(e)})}function cookie(){fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1'},body:'{}'}).then(function(r){return r.text().then(function(b){var p=parse(r,b);if(p.status===200&&p.tok){got(p.tok,'cookie')}else{w.cookieCode=p.status;w.cookieErr=p.err;bearer()}})}).catch(function(e){w.cookieErr=String(e);bearer()})}function step(){var cur=localStorage.getItem('token')||'';var c=claims(cur);if(acct(c)){got(cur,'boot');return}if(w.tries<20){w.tries++;setTimeout(step,400);return}cookie()}step();return 'started'}catch(e){return 'err:'+e}})()"""
 
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
