@@ -991,7 +991,7 @@ class MainActivity : AppCompatActivity() {
         // Auto refresh lives in BridgeService (it runs while the UI is closed).
         if (!manual) return
         if (left <= 0) {
-            toast("The token already expired - sign in again")
+            Toast.makeText(this, "The token already expired - sign in again", Toast.LENGTH_LONG).show()
             return
         }
         refreshInFlight = true
