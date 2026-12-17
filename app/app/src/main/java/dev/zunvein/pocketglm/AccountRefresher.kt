@@ -64,6 +64,9 @@ object AccountRefresher {
                             "hasToken" to hasToken, "expiresIn" to expiresIn,
                             "beforeHead" to obj?.optString("beforeHead").orEmpty(),
                             "beforeLen" to (obj?.optInt("beforeLen", 0) ?: 0),
+                            "usedPage" to (obj?.optBoolean("usedPage", false) ?: false),
+                            "curLen" to (obj?.optInt("curLen", 0) ?: 0),
+                            "useLen" to (obj?.optInt("useLen", 0) ?: 0),
                             "err" to obj?.optString("err").orEmpty().take(200),
                             "error" to obj?.optString("error").orEmpty().take(200),
                         ))
@@ -87,15 +90,17 @@ object AccountRefresher {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 val js = "(function(){try{" +
-                    "var before=localStorage.getItem('token')||'';" +
                     "var saved=" + JSONObject.quote(acc.token) + ";" +
-                    "localStorage.setItem('token',saved);" +
-                    "localStorage.setItem('web_session_mode','token_v2');" +
-                    "window.__pglRefresh={state:'pending',beforeHead:before.slice(0,12),beforeLen:before.length};" +
-                    "fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+saved},body:'{}'})" +
-                    ".then(function(r){return r.text().then(function(b){var o=null;try{o=JSON.parse(b)}catch(e){}var d=o&&o.data;var ok=d&&typeof d.token==='string'&&d.token;var w=window.__pglRefresh;w.state='done';w.code=r.status;w.hasToken=!!ok;w.expiresIn=(d&&d.expires_in)||0;w.token=ok?d.token:'';w.err=(o&&o.detail&&(o.detail.code||o.detail))||''})})" +
-                    ".catch(function(e){window.__pglRefresh.state='error';window.__pglRefresh.error=String(e)});" +
-                    "return 'started'}catch(e){return 'err:'+e}})()"
+                    "function isAcct(t){try{var p=(t||'').split('.')[1];if(!p)return false;p=p.replace(/-/g,'+').replace(/_/g,'/');while(p.length%4)p+='=';var j=JSON.parse(atob(p));return !!j.exp&&(j.email||'').indexOf('@guest.com')<0}catch(e){return false}}" +
+                    "window.__pglRefresh={state:'pending',tries:0};" +
+                    "function step(){var w=window.__pglRefresh;var cur=localStorage.getItem('token')||'';" +
+                    "if(!isAcct(cur)&&w.tries<20){w.tries++;setTimeout(step,250);return}" +
+                    "var use=isAcct(cur)?cur:saved;if(use!==cur)localStorage.setItem('token',use);" +
+                    "w.usedPage=isAcct(cur);w.curLen=cur.length;w.useLen=use.length;" +
+                    "fetch('/api/v1/auths/refresh',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json','X-WebUI-CSRF':'1',Authorization:'Bearer '+use},body:'{}'})" +
+                    ".then(function(r){return r.text().then(function(b){var o=null;try{o=JSON.parse(b)}catch(e){}var d=o&&o.data;var ok=d&&typeof d.token==='string'&&d.token;w.state='done';w.code=r.status;w.hasToken=!!ok;w.expiresIn=(d&&d.expires_in)||0;w.token=ok?d.token:'';w.err=(o&&o.detail&&(o.detail.code||o.detail))||''})})" +
+                    ".catch(function(e){w.state='error';w.error=String(e)})}" +
+                    "step();return 'started'}catch(e){return 'err:'+e}})()"
                 web.evaluateJavascript(js) { }
                 poll()
             }
