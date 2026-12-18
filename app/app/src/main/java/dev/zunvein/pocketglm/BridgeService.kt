@@ -346,16 +346,15 @@ class BridgeService : Service() {
 
     /**
      * Keeps the saved account alive while the app UI is closed: the token
-     * lives one hour, so refresh it from a hidden WebView in the last 20 min.
+     * lives one hour, so renew it with the session's refresh cookie once it is
+     * inside the last 20 min (or already expired: the cookie lasts 30 days).
      */
     private fun maybeRefreshAccountBg() {
         if (AccountRefresher.busy()) return
         val acc = try { AccountStore.list(this).lastOrNull() } catch (e: Exception) { null } ?: return
         val exp = acc.expiresAtSec ?: return
-        // The server hands back the same token until it is close to exp, so try
-        // in a short window near expiry and retry every tick until it rotates.
         val left = exp - System.currentTimeMillis() / 1000
-        if (left > 3 * 60 || left < -15 * 60) return
+        if (left > 20 * 60) return
         val now = System.currentTimeMillis()
         if (now - lastRefreshAtMs < 60 * 1000L) return
         lastRefreshAtMs = now
@@ -365,7 +364,7 @@ class BridgeService : Service() {
         AccountRefresher.refresh(this, acc) { ok, why ->
             val what = if (ok) "auto refresh done" else if (why == "unchanged") "auto refresh unchanged" else "auto refresh failed"
             AppLog.log(this, "account", what, mapOf("fp" to acc.id, "why" to why))
-            if (ok) startBridge()
+            if (ok) startBridge() else lastRefreshAtMs = System.currentTimeMillis() + 4 * 60_000L
         }
     }
 

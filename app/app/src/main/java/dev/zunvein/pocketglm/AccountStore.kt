@@ -34,6 +34,8 @@ object AccountStore {
         val iatSec: Long? = null,
         /** The `token` cookie captured at login; encrypted, never logged. */
         val cookie: String = "",
+        /** The `__Secure-owui_refresh` session cookie (path /api/v1/auths); encrypted, never logged. */
+        val refreshCookie: String = "",
     ) {
         val isGuest: Boolean get() = guest
 
@@ -75,12 +77,15 @@ object AccountStore {
             val acc = parse(token) ?: continue
             val storedCookie = obj?.optString("ck").orEmpty()
             val cookie = if (storedCookie.isEmpty()) "" else try { decrypt(storedCookie) } catch (e: Exception) { null } ?: ""
+            val storedRefresh = obj?.optString("rc").orEmpty()
+            val refreshCookie = if (storedRefresh.isEmpty()) "" else try { decrypt(storedRefresh) } catch (e: Exception) { null } ?: ""
             out.add(
                 if (obj == null) acc
                 else acc.copy(
                     mode = obj.optString("mode"),
                     savedAtSec = obj.optLong("savedAt", 0),
                     cookie = cookie,
+                    refreshCookie = refreshCookie,
                 )
             )
         }
@@ -95,7 +100,14 @@ object AccountStore {
     }
 
     @Synchronized
-    fun add(ctx: Context, input: String, mode: String = "", pendingMode: String = "", cookie: String = ""): AddResult {
+    fun add(
+        ctx: Context,
+        input: String,
+        mode: String = "",
+        pendingMode: String = "",
+        cookie: String = "",
+        refreshCookie: String = "",
+    ): AddResult {
         val token = clean(input)
         if (!JWT_SHAPE.matches(token)) {
             AppLog.log(ctx, "account", "add rejected", mapOf("reason" to "not a JWT"))
@@ -120,6 +132,7 @@ object AccountStore {
             savedAtSec = System.currentTimeMillis() / 1000,
             mode = mode.trim(),
             cookie = cookie.trim(),
+            refreshCookie = refreshCookie.trim(),
         )
         return try {
             save(ctx, current + saved)
@@ -136,6 +149,7 @@ object AccountStore {
                 "sessionVersion" to claimStr(token, "session_version"),
                 "hasCookie" to saved.cookie.isNotEmpty(),
                 "cookieFp" to if (saved.cookie.isEmpty()) "" else fp(saved.cookie),
+                "hasRefreshCookie" to saved.refreshCookie.isNotEmpty(),
             ))
             AddResult.Added(saved)
         } catch (e: Exception) {
@@ -157,6 +171,7 @@ object AccountStore {
         mode: String = "",
         expiresInSec: Long? = null,
         newCookie: String? = null,
+        newRefreshCookie: String? = null,
     ): Account? {
         val current = list(ctx)
         val idx = current.indexOfFirst { it.id == oldId }
@@ -169,6 +184,7 @@ object AccountStore {
             mode = mode.ifEmpty { old.mode },
             savedAtSec = old.savedAtSec,
             cookie = newCookie ?: old.cookie,
+            refreshCookie = newRefreshCookie ?: old.refreshCookie,
         )
         return try {
             save(ctx, current.toMutableList().also { it[idx] = updated })
@@ -179,6 +195,7 @@ object AccountStore {
                 "exp" to updated.expiresAtSec,
                 "mode" to updated.mode,
                 "hasCookie" to updated.cookie.isNotEmpty(),
+                "hasRefreshCookie" to updated.refreshCookie.isNotEmpty(),
             ))
             updated
         } catch (e: Exception) {
@@ -308,6 +325,7 @@ object AccountStore {
                 if (a.mode.isNotEmpty()) put("mode", a.mode)
                 if (a.savedAtSec > 0) put("savedAt", a.savedAtSec)
                 if (a.cookie.isNotEmpty()) put("ck", encrypt(a.cookie))
+                if (a.refreshCookie.isNotEmpty()) put("rc", encrypt(a.refreshCookie))
             })
         }
         if (!prefs(ctx).edit().putString(LIST, arr.toString()).commit()) {

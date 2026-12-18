@@ -382,6 +382,7 @@ class DebugPage(
             sb.append(a.hint).append("  ").append(expiry(a.expiresAtSec))
             if (a.mode.isNotEmpty()) sb.append("  mode=").append(a.mode)
             if (a.cookie.isNotEmpty()) sb.append("  cookie").append(AccountStore.fp(a.cookie))
+            if (a.refreshCookie.isNotEmpty()) sb.append("  refreshCookie").append(AccountStore.fp(a.refreshCookie))
             if (a.savedAtSec > 0) sb.append("  saved ").append(stamp(a.savedAtSec))
             sb.append("\n")
         }
@@ -436,7 +437,8 @@ class DebugPage(
         sb.append("  HTTP ").append(r.code).append("  ").append(r.ms).append("ms")
         sb.append(if (r.ok) "  OK" else "  FAILED").append("\n")
         sb.append("account ").append(a.hint).append("  fp ").append(a.id).append("\n")
-        sb.append("mode ").append(a.mode.ifEmpty { "(not recorded at login)" }).append("\n")
+        sb.append("mode ").append(a.mode.ifEmpty { "(not recorded at login)" })
+            .append("  refresh cookie ").append(if (a.refreshCookie.isNotEmpty()) "yes" else "no").append("\n")
         sb.append(expiry(a.expiresAtSec)).append("\n")
         sb.append(r.detail).append("\n")
         if (r.newToken.isNotEmpty()) {

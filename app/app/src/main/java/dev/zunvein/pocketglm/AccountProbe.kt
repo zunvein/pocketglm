@@ -10,9 +10,10 @@ import java.net.URL
  * Asks chat.z.ai about the saved account itself, not about the guest identity.
  *
  *  - check:          GET  /api/v1/auths/        -> 200 accepted, 401 rejected
- *  - refresh-cookie: POST /api/v1/auths/refresh with the captured `token`
- *                    cookie (+ bearer). v0.4.1 without cookies got
- *                    409 LEGACY_TOKEN_INVALID.
+ *  - refresh-cookie: POST /api/v1/auths/refresh with the captured
+ *                    `__Secure-owui_refresh` session cookie (+ bearer).
+ *                    Without that cookie the server answers 409
+ *                    LEGACY_TOKEN_INVALID.
  *  - refresh-mode:   same plus ?session_mode=token_v2 (the web client appends
  *                    it for non-legacy modes).
  *
@@ -57,10 +58,10 @@ object AccountProbe {
         modeQuery: Boolean,
     ): Result {
         val started = System.currentTimeMillis()
-        if (cookie && account.cookie.isEmpty()) {
+        if (cookie && account.refreshCookie.isEmpty()) {
             return logged(ctx, account, Result(
                 kind, 0, 0,
-                "no token cookie captured at login - sign in again",
+                "no refresh cookie captured at login - sign in again",
             ))
         }
         val path = if (refresh) "/api/v1/auths/refresh" else "/api/v1/auths/"
@@ -81,7 +82,7 @@ object AccountProbe {
                 setRequestProperty("Sec-Fetch-Site", "same-origin")
                 setRequestProperty("Sec-Fetch-Mode", "cors")
                 setRequestProperty("Sec-Fetch-Dest", "empty")
-                if (cookie) setRequestProperty("Cookie", account.cookie)
+                if (cookie) setRequestProperty("Cookie", "__Secure-owui_refresh=" + account.refreshCookie)
                 if (refresh) {
                     setRequestProperty("X-WebUI-CSRF", "1")
                     doOutput = true
@@ -216,6 +217,7 @@ object AccountProbe {
             "mode" to account.mode,
             "exp" to account.expiresAtSec,
             "hasCookie" to account.cookie.isNotEmpty(),
+            "hasRefreshCookie" to account.refreshCookie.isNotEmpty(),
             "code" to r.code,
             "ms" to r.ms,
             "guest" to r.guest,

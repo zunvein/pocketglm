@@ -11,8 +11,8 @@ android {
         applicationId = "dev.zunvein.pocketglm"
         minSdk = 26
         targetSdk = 34
-        versionCode = 34
-        versionName = "0.6.6-debug"
+        versionCode = 35
+        versionName = "0.7.0-debug"
     }
 
     buildTypes {

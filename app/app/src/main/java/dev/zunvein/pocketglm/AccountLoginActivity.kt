@@ -106,6 +106,7 @@ class AccountLoginActivity : Activity() {
                 "pending" to pending,
                 "cookieNames" to cookieNames(cookieHeader),
                 "cookieLen" to cookieHeader.length,
+                "hasRefreshCookie" to refreshCookie().isNotEmpty(),
             ))
             // No refresh call here: the refresh grant is single-use, and the
             // login probe used to burn it seconds after signin.
@@ -157,7 +158,8 @@ class AccountLoginActivity : Activity() {
     private fun finishLogin(token: String, mode: String, pending: String) {
         confirm.isEnabled = true
         val cookieHeader = CookieManager.getInstance().getCookie("https://chat.z.ai") ?: ""
-        when (val r = AccountStore.add(applicationContext, token, mode, pending, cookieHeader)) {
+        val refreshCookie = refreshCookie()
+        when (val r = AccountStore.add(applicationContext, token, mode, pending, cookieHeader, refreshCookie)) {
             is AccountStore.AddResult.Added -> { toast("Account saved (${r.account.hint})"); wipeAndClose() }
             AccountStore.AddResult.Duplicate -> { toast("That account is already saved"); wipeAndClose() }
             AccountStore.AddResult.Guest ->
@@ -169,6 +171,19 @@ class AccountLoginActivity : Activity() {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    /**
+     * The session refresh cookie sits on path /api/v1/auths, so a read of the
+     * root URL never lists it. Ask for a URL inside that path instead.
+     */
+    private fun refreshCookie(): String {
+        val header = CookieManager.getInstance().getCookie("https://chat.z.ai/api/v1/auths/refresh") ?: ""
+        for (part in header.split(';')) {
+            val p = part.trim()
+            if (p.startsWith("__Secure-owui_refresh=")) return p.substringAfter('=').trim()
+        }
+        return ""
+    }
 
     private fun cookieNames(header: String): String =
         header.split(';').map { it.trim().substringBefore('=') }.filter { it.isNotEmpty() }.joinToString(",")
