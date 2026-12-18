@@ -966,7 +966,11 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_LOGIN) renderAccounts()
+        if (requestCode == REQ_LOGIN) {
+            renderAccounts()
+            // A fresh login is only useful once the bridge has the account.
+            if (resultCode == RESULT_OK) restartBridge()
+        }
         if (requestCode == REQ_REFRESH) {
             refreshInFlight = false
             renderAccounts()
