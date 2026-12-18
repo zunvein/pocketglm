@@ -107,7 +107,9 @@ class AccountLoginActivity : Activity() {
                 "cookieNames" to cookieNames(cookieHeader),
                 "cookieLen" to cookieHeader.length,
             ))
-            webRefreshProbe(token, mode, pending, 0)
+            // No refresh call here: the refresh grant is single-use, and the
+            // login probe used to burn it seconds after signin.
+            finishLogin(token, mode, pending)
         }
     }
 
