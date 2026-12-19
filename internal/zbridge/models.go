@@ -203,11 +203,14 @@ func architectureFor(caps map[string]interface{}) map[string]interface{} {
 
 // passthroughModelSupplement: model ids that still complete through the chat
 // pipeline but are NOT in upstream /api/models anymore. Z.AI trims its public
-// catalog without notice (glm-5.1/glm-5 dropped 2026-10-30 — chat calls to a
-// missing id return 500), while older ids like glm-4.7 still work via the
-// normal passthrough. Advertised ids always win; these are appended only when
+// catalog without notice (glm-5.1/glm-5 dropped 2026-10-30, glm-5.2 dropped
+// 2026-12-19 — /api/models then listed only glm-5.4, glm-5.3, glm-5.3-flash —
+// while chat calls to a retired id can still return 500 for some of them),
+// and older ids like glm-4.7 and glm-5.2 still complete via the normal
+// passthrough. Advertised ids always win; these are appended only when
 // upstream does not list them, so nothing is masked or overridden.
 var passthroughModelSupplement = []ModelInfo{
+    {ID: "glm-5.2", Name: "GLM-5.2", Description: "Flagship coding model; no longer listed upstream but still completes via passthrough."},
     {ID: "glm-4.7", Name: "GLM-4.7", Description: "Legacy chat tier; no longer listed upstream but still completes via passthrough."},
     {ID: "glm-4.6v", Name: "GLM-4.6V", Description: "Vision model; no longer listed upstream, streaming still works (slow, thinking-heavy).", Capabilities: map[string]interface{}{"vision": true}},
 }
